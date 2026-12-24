@@ -6,6 +6,7 @@ on:
       - '*.blood'
       - package.lock
       - tools/linux.sh
+      - 'linux/**'
       - .github/workflows/linux.yml
 
 permissions:
@@ -58,6 +59,8 @@ jobs:
           echo '{}' > "$RUNNER_TEMP/demo/package.json"
           head -c 40000000 /dev/zero > "$RUNNER_TEMP/demo/node_modules/index.js"
           ./leech "$RUNNER_TEMP/demo" --render 3 3.02 1 60 > frame.bgra
+          # The 3D view has a shader of its own, and draws nothing without it.
+          test "$(./leech "$RUNNER_TEMP/demo" --render 3 3.02 1 60 flow | wc -c)" = 20736000
           python3 - <<'CHECK'
           frame = open("frame.bgra", "rb").read()
           assert len(frame) == 2880 * 1800 * 4, len(frame)

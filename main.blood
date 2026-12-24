@@ -180,10 +180,9 @@ fn time_scan(root: str, now: u32) -> u8 needs { std.tasks.Tasks, std.os.Libc, st
 /// Shows the window and keeps reading the disk until the user closes it.
 fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> u8 needs { ui.WindowHost, Skin, std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder } {
     let (w, h) = (1440.0f32, 900.0f32)
-    let sh = ui.Window.open(w, h, "Leech", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 900.0, min_h_pt: 640.0 })
+    let sh = open_window(w, h, .Standard { unified_toolbar: true, min_w_pt: 900.0, min_h_pt: 640.0 })
     if !sh.is_open() { return 2 }
     defer sh.close()
-    load_font(mut sh)
     app.liquid = dress(sh)
     app.flow.enabled = dress_flow(sh)
     let scene = ui.Scene.open<Msg>(2048, w, h)
@@ -240,8 +239,9 @@ fn turn(mut app: App, mut sh: ui.Window, mut scene: ui.Scene<Msg>, scan: Scan, j
     }
 }
 
-pub fn load_font(mut sh: ui.Window) needs { ui.WindowHost } {
-    if std.os.target_os() == 2 {
-        let _ = sh.font(SERIF, "C:/Windows/Fonts/georgia.ttf", 0)
-    } else if std.os.target_os() == 1 { let _ = sh.font(SERIF, SERIF_FILE, 2) }
+pub fn open_window(w: f32, h: f32, mode: ui.SurfaceMode) -> ui.Window needs { ui.WindowHost, Skin } {
+    if std.os.linux() { Skin.fonts() }
+    let sh = ui.Window.open(w, h, "Leech", ui.tokens.Theme.Dark, mode)
+    let _ = if std.os.linux() { sh.font(SERIF, "Leech Serif", 0) } else if std.os.target_os() == 2 { sh.font(SERIF, "C:/Windows/Fonts/georgia.ttf", 0) } else { sh.font(SERIF, SERIF_FILE, 2) }
+    sh
 }
