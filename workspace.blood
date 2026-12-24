@@ -1,0 +1,4 @@
+/// Only the packages that Leech uses.
+Workspace {
+    members: ["pkg/**"]
+}
