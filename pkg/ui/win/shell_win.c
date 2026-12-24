@@ -1004,6 +1004,25 @@ static inline LRESULT def_window_proc_unborrowed(
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+// While the user moves or resizes a window or has its system menu open, DefWindowProcW runs a message loop
+// of its own and returns only after that. So messages are handled on a fiber, and a timer leaves it: the
+// poll returns, the program draws its next frame, and the next poll goes back into the loop of Windows.
+static _Thread_local LPVOID tl_win_main_fiber = NULL;
+static _Thread_local LPVOID tl_win_pump_fiber = NULL;
+#define MODAL_TIMER_ID 1u
+
+static void CALLBACK leave_modal_loop(HWND hwnd, UINT msg, UINT_PTR id, DWORD now) {
+    (void)hwnd; (void)msg; (void)id; (void)now;
+    if (tl_win_pump_fiber && GetCurrentFiber() == tl_win_pump_fiber) SwitchToFiber(tl_win_main_fiber);
+}
+
+static LRESULT def_window_proc_modal(UiHostBorrow *wb, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    (void)SetTimer(hwnd, MODAL_TIMER_ID, USER_TIMER_MINIMUM, leave_modal_loop);
+    LRESULT r = def_window_proc_unborrowed(wb, hwnd, msg, wp, lp);
+    (void)KillTimer(hwnd, MODAL_TIMER_ID);
+    return r;
+}
+
 static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     UiHostBorrow wb __attribute__((cleanup(ui_host_borrow_end))) = { &g_shells, 0uLL, NULL };
     if (msg == WM_NCCREATE) {
@@ -1045,7 +1064,11 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             if ((wp & 0xFFF0u) == SC_KEYMENU && lp != (LPARAM)L' ') {
                 return 0;
             }
-            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
+            return def_window_proc_modal(&wb, hwnd, msg, wp, lp);
+
+        case WM_NCLBUTTONDOWN:
+        case WM_NCRBUTTONUP:
+            return def_window_proc_modal(&wb, hwnd, msg, wp, lp);
 
         case WM_MENUCHAR:
             // Suppress default Windows warning beep for menu-less Alt+key combinations.
@@ -1909,7 +1932,7 @@ UiWinSpaceAction ui_win_classify_space_key(uint32_t mods, bool altgr, bool kbd_o
     return UI_WIN_SPACE_PASS;
 }
 
-static void pump_win_messages(void) {
+static void pump_messages_here(void) {
     MSG msg;
     while (PeekMessageW(&msg, NULL, 0u, 0u, PM_REMOVE)) {
         if (msg.message == WM_QUIT) break;
@@ -1947,6 +1970,24 @@ static void pump_win_messages(void) {
         if (!skip_translate) TranslateMessage(&msg);
         if (!skip_dispatch) DispatchMessageW(&msg);
     }
+}
+
+static void CALLBACK pump_fiber(LPVOID param) {
+    (void)param;
+    for (;;) {
+        pump_messages_here();
+        SwitchToFiber(tl_win_main_fiber);
+    }
+}
+
+static void pump_win_messages(void) {
+    if (!tl_win_main_fiber) {
+        tl_win_main_fiber = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH);
+    }
+    if (tl_win_main_fiber && !tl_win_pump_fiber) {
+        tl_win_pump_fiber = CreateFiberEx(0u, 0u, FIBER_FLAG_FLOAT_SWITCH, pump_fiber, NULL);
+    }
+    if (tl_win_pump_fiber) SwitchToFiber(tl_win_pump_fiber); else pump_messages_here();
 }
 
 // -----------------------------------------------------------------------------
