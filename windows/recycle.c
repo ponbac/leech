@@ -25,11 +25,19 @@ static HRESULT STDMETHODCALLTYPE query(IFileOperationProgressSink *me, REFIID id
 // The object is on the stack of the call that waits for the operation.
 static ULONG STDMETHODCALLTYPE keep(IFileOperationProgressSink *me) { return 1; }
 
-// Stands in for the methods that only tell something. x64 leaves the arguments to the caller.
-static HRESULT STDMETHODCALLTYPE ignore(IFileOperationProgressSink *me) { return S_OK; }
+// Methods that only tell something.
+#define IGNORE(name, ...) static HRESULT STDMETHODCALLTYPE name(IFileOperationProgressSink *me __VA_OPT__(,) __VA_ARGS__) { return S_OK; }
+IGNORE(tick)
+IGNORE(finish, HRESULT)
+IGNORE(progress, UINT, UINT)
+IGNORE(pre_name, DWORD, IShellItem *, LPCWSTR)
+IGNORE(post_name, DWORD, IShellItem *, LPCWSTR, HRESULT, IShellItem *)
+IGNORE(pre_place, DWORD, IShellItem *, IShellItem *, LPCWSTR)
+IGNORE(post_place, DWORD, IShellItem *, IShellItem *, LPCWSTR, HRESULT, IShellItem *)
+IGNORE(post_new, DWORD, IShellItem *, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem *)
 
 // Without RECYCLE_IF_POSSIBLE the shell deletes for good, and with FOF_NOCONFIRMATION it does not ask.
-// When the bin cannot take a folder, the shell asks a second time, for what is in it.
+// When the bin cannot take a folder, the shell asks a second time.
 static HRESULT STDMETHODCALLTYPE before(IFileOperationProgressSink *me, DWORD flags, IShellItem *item) {
     Watch *w = (Watch *)me;
     if (w->asked++ == 0 && (flags & TSF_DELETE_RECYCLE_IF_POSSIBLE)) return S_OK;
@@ -40,16 +48,15 @@ static HRESULT STDMETHODCALLTYPE before(IFileOperationProgressSink *me, DWORD fl
 static HRESULT STDMETHODCALLTYPE after(IFileOperationProgressSink *me, DWORD flags, IShellItem *item, HRESULT result, IShellItem *in_bin) {
     Watch *w = (Watch *)me;
     w->result = result;
-    w->moved = in_bin != NULL;
+    w->moved = SUCCEEDED(result) && in_bin != NULL;
     return S_OK;
 }
 
 static IFileOperationProgressSinkVtbl methods = {
     .QueryInterface = query, .AddRef = keep, .Release = keep, .PreDeleteItem = before, .PostDeleteItem = after,
-    .StartOperations = (void *)ignore, .FinishOperations = (void *)ignore, .PreRenameItem = (void *)ignore, .PostRenameItem = (void *)ignore,
-    .PreMoveItem = (void *)ignore, .PostMoveItem = (void *)ignore, .PreCopyItem = (void *)ignore, .PostCopyItem = (void *)ignore,
-    .PreNewItem = (void *)ignore, .PostNewItem = (void *)ignore, .UpdateProgress = (void *)ignore, .ResetTimer = (void *)ignore,
-    .PauseTimer = (void *)ignore, .ResumeTimer = (void *)ignore,
+    .StartOperations = tick, .ResetTimer = tick, .PauseTimer = tick, .ResumeTimer = tick, .FinishOperations = finish, .UpdateProgress = progress,
+    .PreRenameItem = pre_name, .PostRenameItem = post_name, .PreMoveItem = pre_place, .PostMoveItem = post_place,
+    .PreCopyItem = pre_place, .PostCopyItem = post_place, .PreNewItem = pre_name, .PostNewItem = post_new,
 };
 
 // 0 when the folder is in the bin, CANNOT_TAKE, or the error. Without a 0 it is still in its place.

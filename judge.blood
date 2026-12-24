@@ -106,7 +106,7 @@ fn git_says(path: str) -> Git needs { std.sys.Process, std.sys.Fs, Shell } {
 }
 
 /// Nothing for the root of a disk. `std.path.parent` does not know the paths of Windows.
-priv fn folder_around(path: str) -> Option<str> { try { .Some(std.path.parent_in(std.path.host_flavor(), path)?) } catch { std.NotFound {} => .None } }
+fn folder_around(path: str) -> Option<str> { try { .Some(std.path.parent_in(std.path.host_flavor(), path)?) } catch { std.NotFound {} => .None } }
 
 /// Whether the path is certain to name the same thing on a command line. `Disk.path` puts a
 /// replacement character where a name is not UTF-8.

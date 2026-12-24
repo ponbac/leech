@@ -121,18 +121,15 @@ priv fn win_packed(path: std.bytes.Bytes) -> u64 needs { Folder } {
     if low == NONE && Folder.last_error() != 0 { 0 } else { (high.to_u64() << 32) | low.to_u64() }
 }
 
-/// The files counted so far, a bit for each. A listing does not say how many names a file has.
-struct Seen { words: std.Map<u64, u64> = std.Map.new() }
-
 priv const SEEN_SHARDS: u64 = 64
 
 /// Whether the scan sees the file for the first time.
 fn Scan.first_name(s: Scan, place: u64) -> bool {
     let (word, bit) = (place >> 6, 1u64 << (place & 63).to_u32())
     s.seen[(word >> 6) % SEEN_SHARDS].with(|mut m| {
-        let was = m.words.get(word) ?? 0
+        let was = m.get(word) ?? 0
         if (was & bit) != 0 { return false }
-        m.words.insert(word, was | bit)
+        m.insert(word, was | bit)
         true
     })
 }
@@ -149,7 +146,8 @@ fn Scan.list_windows(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut me: Liste
     let name = std.bytes.Bytes.with_capacity(256)
     let first = true
     while !s.stop.load(.Acquire) {
-        if !win_ask(folder, kind, mut buf, CHUNK) {
+        // Some network drives refuse to fill more than 64 KB.
+        if !win_ask(folder, kind, mut buf, 65536) {
             let code = Folder.last_error()
             if first && kind == WIN_LIST && code != 5 && code != 18 { kind = WIN_LIST_OLD; continue }
             me.denied = me.denied || code != 18 // ERROR_NO_MORE_FILES
@@ -187,16 +185,16 @@ priv fn Scan.add_windows(s: Scan, job: Work, kind: u32, move w: WinEntry, name: 
     if e.dir && ascii_name(name, "target") && !same(name, "target") { aliases = aliases | WIN_CARGO_TARGET }
     if e.regular && mark != CARGO && ascii_name(name, "cargo.toml") { aliases = aliases | CARGO }
     if e.regular && (e.flags & DATALESS) == 0 {
-        // The old listing is for filesystems without hard links.
-        if w.size > 0 && kind == WIN_LIST && !s.first_name(w.place) { e.bytes = 0 }
+        // The old listing is for filesystems without hard links, and some network drives know no IDs.
+        if w.size > 0 && kind == WIN_LIST && w.place != 0 && !s.first_name(w.place) { e.bytes = 0 }
         else if w.size > 0 && e.bytes == 0 { e.bytes = win_packed(path_of(job, name)) }
         if mark == GIT || mark == CACHE_TAG {
             try {
                 let dir = std.os.DirFd.open_path_bytes(job.path.view_of(), false)?
                 defer std.os.DirFd.close_quiet(move dir)
                 add_marks(dir, e, name, mut me)
+                mark = 0
             } catch { std.os.Errno { .. } => me.denied = true }
-            mark = 0
         }
     }
     if mark != CACHE_TAG { me.marks = me.marks | mark }

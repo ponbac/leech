@@ -2393,6 +2393,7 @@ test "folders go to the Trash one after the other, as long as somebody hears it"
 test "only a full path that is certain goes to the Trash" {
     provide { std.sys.Host, Shell } {
         for path in ["", "/", "x", "./x", "-x", "/x/\u{fffd}", "C:/", "C:x", "C:/x/\u{fffd}"] { assert trash_path(path) == "Cannot safely move this path to ${trash_name("")}" }
+        if std.os.target_os() == 2 { for path in ["//server/share", "//server/share/"] { assert trash_path(path).starts_with("Cannot safely") } }
     }
 }
 

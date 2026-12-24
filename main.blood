@@ -200,8 +200,8 @@ fn trash_path(at: str) -> str needs { std.sys.Process, Shell } {
     // Disk.path uses display names. A replacement character may stand for an invalid UTF-8
     // byte, so the path could name a different file that must not be moved to the trash.
     let windows = std.os.target_os() == 2
-    let below = if windows { at.len() > 3 && names_drive(at) || at.starts_with("//") } else { at.starts_with("/") && at != "/" }
-    if !below || at.contains("�") { return "Cannot safely move this path to ${trash_name("")}" }
+    let full = if windows { names_drive(at) || at.starts_with("//") } else { at.starts_with("/") }
+    if !full || folder_around(at) is .None || at.contains("�") { return "Cannot safely move this path to ${trash_name("")}" }
     if windows { return recycle(at) }
     if std.os.target_os() == 1 { return run_tool("/usr/bin/trash", [at.clone()]) }
     // It names the path twice before it says why.

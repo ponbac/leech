@@ -149,13 +149,13 @@ pub struct Scan {
     priv next_id: std.sync.Atomic<u32>
     priv idle: std.sync.Atomic<u32>
     priv stop: std.sync.Atomic<bool>
-    /// Only on Windows.
-    priv seen: Vec<std.sync.Mutex<Seen>>
+    /// The files counted so far on Windows, a bit for each. A listing there does not say how many names a file has.
+    priv seen: Vec<std.sync.Mutex<std.Map<u64, u64>>>
 }
 
 pub fn Scan.new() -> Scan {
-    let seen: Vec<std.sync.Mutex<Seen>> = []
-    if std.os.target_os() == 2 { for _ in 0..SEEN_SHARDS { seen.push(std.sync.Mutex.new(Seen {})) } }
+    let seen: Vec<std.sync.Mutex<std.Map<u64, u64>>> = []
+    if std.os.target_os() == 2 { for _ in 0..SEEN_SHARDS { seen.push(std.sync.Mutex.new(std.Map.new<u64, u64>())) } }
     Scan {
         todo: std.sync.Channel.unbounded<Work>(), found: std.sync.Channel.unbounded<Batch>()
         open: std.sync.Atomic.new(0u64), next_id: std.sync.Atomic.new(1u32)

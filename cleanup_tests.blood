@@ -152,18 +152,19 @@ test "what the Recycle Bin cannot take stays where it is" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = as_shown(dir.path())
         for name in ["huge", "used"] { put("$root/$name/sub/file")? }
+        std.sys.Fs.make_dir_all("$root/empty")?
         assert make_sparse("$root/huge/sub/file", "8TB") == ""
         assert recycle("$root/huge").contains("cannot take it")
         // A drive that is only another name for a folder has no bin.
         let subst = "C:\\Windows\\System32\\subst.exe"
         assert run_tool(subst, ["Q:", root.clone()]) == ""
-        let problem = recycle("Q:/used")
+        let problems = [recycle("Q:/used"), recycle("Q:/empty")]
         assert run_tool(subst, ["Q:", "/D"]) == ""
-        assert problem.contains("cannot take it")
+        for problem in problems { assert problem.contains("cannot take it") }
         let open = Folder.open(win_wide("$root/used/sub/file").view_of(), 0x8000_0000, 0, 0, 3, 0, 0)
         assert recycle("$root/used").contains("A program uses a file")
         assert Folder.close(open) != 0
-        for name in ["huge", "used"] { assert std.sys.Fs.exists("$root/$name/sub/file")? }
+        for name in ["huge/sub/file", "used/sub/file", "empty"] { assert std.sys.Fs.exists("$root/$name")? }
         assert recycle("$root/none") != "" && recycle("$root/used.").contains("this name")
     }
 }
