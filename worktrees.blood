@@ -69,9 +69,9 @@ priv fn output(cmd: std.sys.Command) -> Option<str> needs { std.sys.Process } {
     } catch { std.sys.IoError { .. } => .None }
 }
 
-priv fn git_at(path: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+priv fn git_at(path: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Fs, Shell } {
     let mac = std.os.target_os() == 1
-    let cmd = std.sys.command(if mac { "/usr/bin/env" } else if std.os.target_os() == 2 { "C:\\Program Files\\Git\\cmd\\git.exe" } else { "git" })
+    let cmd = std.sys.command(if mac { "/usr/bin/env" } else { program("git") })
     if mac {
         // Older Apple Git rejects --no-lazy-fetch and may ignore GIT_NO_LAZY_FETCH.
         for a in ["GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "/usr/bin/git"] { std.sys.arg(mut cmd, a) }
@@ -105,8 +105,8 @@ fn github_slug(url: str) -> Option<str> {
     .None
 }
 
-priv fn github_at(slug: str, head: str, endpoint: str, query: str) -> Option<str> needs { std.sys.Process } {
-    let cmd = std.sys.command(if std.os.target_os() == 2 { "C:\\Program Files\\GitHub CLI\\gh.exe" } else { "gh" })
+priv fn github_at(slug: str, head: str, endpoint: str, query: str) -> Option<str> needs { std.sys.Process, std.sys.Fs, Shell } {
+    let cmd = std.sys.command(program("gh"))
     std.sys.timeout(mut cmd, 10_000_000_000)
     for arg in ["api", "--hostname", "github.com", "repos/$slug/commits/$head/$endpoint", "--jq", query.clone()] { std.sys.arg(mut cmd, arg) }
     output(cmd)
@@ -126,7 +126,7 @@ fn pull_of(rows: str, head: str) -> Pull {
 }
 
 /// What Git on this machine knows about the worktree at `path`.
-fn review_tree(path: str) -> Review needs { std.sys.Process, std.sys.Fs } {
+fn review_tree(path: str) -> Review needs { std.sys.Process, std.sys.Fs, Shell } {
     let r = Review {}
     let .Some(dir) = git_at(path, ["rev-parse", "--absolute-git-dir"]) else { return r }
     if !dir.contains("/worktrees/") || !(std.sys.Fs.exists("$dir/commondir") ?? false) { return r }
@@ -165,7 +165,7 @@ fn review_tree(path: str) -> Review needs { std.sys.Process, std.sys.Fs } {
 }
 
 /// Adds what GitHub knows about the commit, with `gh`.
-fn Review.ask_github(mut r: Review, path: str) needs { std.sys.Process } {
+fn Review.ask_github(mut r: Review, path: str) needs { std.sys.Process, std.sys.Fs, Shell } {
     if r.head == "" { return }
     let .Some(slug) = github_slug(git_at(path, ["remote", "get-url", "origin"]) ?? "") else { r.pull = Pull { state: .Elsewhere }; return }
     r.pull = Pull { state: .Unavailable }

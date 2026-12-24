@@ -11,7 +11,7 @@ priv struct Late { at: u64, news: leech.News }
 
 /// `args` is FROM and TO in seconds, how much faster than real time the scan plays, and how many
 /// frames to move on for each one that is written.
-pub fn run(move app: leech.App, args: [str]) -> u8 needs { ui.WindowHost, leech.Skin, leech.Volume, std.sys.Stdio, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, leech.Folder, std.tasks.Tasks } {
+pub fn run(move app: leech.App, args: [str]) -> u8 needs { ui.WindowHost, leech.Skin, leech.Volume, std.sys.Stdio, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, leech.Folder, leech.Shell, std.tasks.Tasks } {
     if args.len < 2 { std.sys.Stdio.eprintln("usage: leech ROOT --render FROM TO [SPEED [EVERY [flow|intro]]]"); return 2 }
     app.act(.Rescan)
     let .Read { slot, turn, host, folder } = app.jobs[0].clone() else { return 1 }

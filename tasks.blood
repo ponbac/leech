@@ -18,7 +18,7 @@ const TOGETHER: u64 = 32
 
 /// Does the task on this machine, and hands each answer to `say`. That also gets nothing now and then.
 /// When it says no, nothing else starts. False when it did.
-fn Task.run(t: Task, t3: str, say: |Option<Did>| -> bool) -> bool needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.os.Libc } {
+fn Task.run(t: Task, t3: str, say: |Option<Did>| -> bool) -> bool needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.os.Libc, Shell } {
     if t.trash {
         // The next folder only goes when the answer for the last one is out.
         for k in t.asks { if !say(.None) || !say(.Some(.Trashed { node: k.node, problem: k.move_away() })) { return false } }
@@ -46,12 +46,12 @@ priv fn Ask.move_away(k: Ask) -> str needs { std.sys.Process, std.sys.Fs, std.os
     if same_folder(at, k.identity) { trash_path(at) } else { "The folder changed after the scan. Rescan first." }
 }
 
-priv fn Task.check(t: Task, t3: str, out: std.sync.Channel<Did>) needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs } {
+priv fn Task.check(t: Task, t3: str, out: std.sync.Channel<Did>) needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs, Shell } {
     // Asked every time, because a thread can go on while the window is open.
     let threads = read_threads(t3)
     let _ = std.tasks.for_n_bounded(t.asks.len(), CHECKS, |i: u64| -> bool {
         if out.is_closed() { return false }
-        let at = usual_path(t.asks[i].path)
+        let at = short_name(t.asks[i].path)
         let review = review_tree(at)
         if t.asks[i].online { review.ask_github(at) }
         review.ask_threads(threads, at)

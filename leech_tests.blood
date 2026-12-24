@@ -466,7 +466,7 @@ test "size age path category paging and navigation use the same matches" {
 }
 
 test "worktrees and their caches are separate scopes, Git checks are read only" {
-    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, Shell, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("leechgit")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = dir.path()
@@ -937,7 +937,7 @@ priv fn verdict(name: str, beside: u32, own: u32, git: Git) -> Verdict {
 
 test "only build output that nothing speaks against is safe" {
     let safe = verdict("node_modules", PACKAGE, 0, .Ignored)
-    assert safe.level == .Safe && safe.command == Option.Some("rm -rf -- '/x/app/node_modules'")
+    assert safe.level == .Safe && safe.command == Option.Some(if std.os.target_os() == 2 { "Remove-Item -Recurse -Force -LiteralPath '/x/app/node_modules'" } else { "rm -rf -- '/x/app/node_modules'" })
     assert verdict("target", CARGO, 0, .Outside).level == .Safe
     assert verdict("obj", DOTNET, 0, .Ignored).level == .Safe
     let cases: Vec<(Verdict, Level)> = [
@@ -988,10 +988,10 @@ test "a path that a shell could misread gets no command" {
 }
 
 test "a report asks Git before it calls anything safe" {
-    provide { std.sys.Host, std.os.Libc, Folder, Volume, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, Shell, std.os.Libc, Folder, Volume, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("leechreport")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        let root = dir.path()
+        let root = real_folder(dir.path()) ?? ""
         for app in ["ignored", "listed", "tracked"] {
             put("$root/$app/node_modules/a.js")?
             put("$root/$app/package.json")?
@@ -1005,7 +1005,7 @@ test "a report asks Git before it calls anything safe" {
         d.now += 172800
         let r = report(d, 0, 0)
         for i in r.items {
-            let want: Level = if i.path.contains("/ignored/") { .Safe } else if i.path.contains("/tracked/") { .Keep } else { .Review }
+            let want: Level = if i.path.contains(as_shown("/ignored/")) { .Safe } else if i.path.contains(as_shown("/tracked/")) { .Keep } else { .Review }
             assert i.verdict.level == want && (i.verdict.command is .Some(_)) == (want == .Safe)
         }
         assert r.items.len() == 3 && r.totals.safe.bytes >= FILE
@@ -1035,7 +1035,7 @@ priv fn judge(d: Disk, r: Review) -> Verdict {
 test "a worktree is safe only when its commit is merged and no file gets lost" {
     let d = side(0, 0)
     let merged = Review { branch: "side", local: .Ignored, remote: .Upstream, pull: Pull { state: .Merged, number: 12 }, home: "/x/main/.git", ignored: ["node_modules", "app/dist", "app/tsconfig.tsbuildinfo"] }
-    assert judge(d, merged).command == Option.Some("git -C '/x/main/.git' worktree remove -- '/x/side'")
+    assert judge(d, merged).command == Option.Some("git -C '${as_shown("/x/main/.git")}' worktree remove -- '/x/side'")
     // GitHub deletes the branch of a merged pull request, so the upstream can be gone.
     assert judge(d, Review { remote: .Nowhere, ..merged.clone() }).level == .Safe
     let cases: Vec<(Verdict, Level)> = [
@@ -1062,7 +1062,7 @@ test "the worktree of a finished thread is safe when a branch has its commits" {
     let d = side(0, 0)
     let done = Review { branch: "side", kept_by: ["side"], thread_state: .Some(.Settled), local: .Ignored, remote: .Nowhere, home: "/x/main/.git", ignored: ["node_modules"] }
     let safe = judge(d, done)
-    assert safe.command == Option.Some("git -C '/x/main/.git' worktree remove -- '/x/side'")
+    assert safe.command == Option.Some("git -C '${as_shown("/x/main/.git")}' worktree remove -- '/x/side'")
     assert safe.reason == "Its thread is settled, and the branch side keeps the commits"
     for state in [Phase.Archived, Phase.Deleted] { assert judge(d, Review { thread_state: .Some(state), ..done.clone() }).level == .Safe }
     let merged = Pull { state: .Merged, number: 12 }
@@ -1124,10 +1124,10 @@ test "a path is found in a scan of a whole Mac" {
 }
 
 test "threads come from the database of T3 with the folders of their subagents" {
-    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, Shell, MakeDatabase, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("leecht3")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        let root = std.path.resolve(dir.path())?
+        let root = real_folder(dir.path()) ?? ""
         for name in ["repo", "own", "own/part"] { put("$root/$name/a.txt")? }
         std.sys.Fs.make_dir_all("$root/userdata")?
         assert run_tool("git", ["init", "-q", "-b", "main", "$root/repo"]) == ""
@@ -1138,7 +1138,7 @@ test "threads come from the database of T3 with the folders of their subagents" 
         // A commit that only the detached worktree has.
         assert run_tool("git", ["-C", "$root/loose", "-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "only here"]) == ""
         let file = "$root/userdata/statev2.sqlite"
-        assert run_tool("sqlite3", [file.clone(), T3_TABLES.clone()]) == ""
+        assert sqlite(file, T3_TABLES) == ""
         assert add_thread(file, "done", "done", "$root/one", "{\"settledOverride\":\"settled\",\"pullRequests\":[{\"number\":5,\"snapshot\":{\"state\":\"open\",\"headBranch\":\"two\"}}]}") == ""
         assert add_thread(file, "helper", "done", "$root/two", "{}") == "" && add_thread(file, "helper2", "done", "$root/loose", "{}") == ""
         assert add_thread(file, "sharing", "done", "$root/one", "{}") == ""
@@ -1146,7 +1146,7 @@ test "threads come from the database of T3 with the folders of their subagents" 
         // Both work in the folder of a project that is a worktree, and only one goes on.
         for (id, more) in [("direct", ""), ("over", ",\"settledOverride\":\"settled\"")] { assert add_thread(file, id, id, "", "{\"worktreePath\":null$more}") == "" }
         assert add_thread(file, "project", "project", "$root/repo", "{}") == "" && add_thread(file, "busy", "busy", "$root/gone", "{}") == ""
-        assert run_tool("sqlite3", [file.clone(), "insert into orchestration_v2_projection_runs (thread_id, completed_at) values ('busy', null), ('done', '2020-01-01'); insert into projection_projects (project_id, title, workspace_root) values ('p', 'App', '$root/repo'), ('q', 'Home', '$root/home'); update orchestration_v2_projection_threads set project_id = 'q' where thread_id in ('direct', 'over')"]) == ""
+        assert sqlite(file, "insert into orchestration_v2_projection_runs (thread_id, completed_at) values ('busy', null), ('done', '2020-01-01'); insert into projection_projects (project_id, title, workspace_root) values ('p', 'App', '${as_t3_writes("$root/repo")}'), ('q', 'Home', '${as_t3_writes("$root/home")}'); update orchestration_v2_projection_threads set project_id = 'q' where thread_id in ('direct', 'over')") == ""
 
         std.sys.write_text("$root/userdata/environment-id", "this machine\n")?
         let .Ok { value: threads } = read_threads(root) else { assert false; return }
@@ -1165,21 +1165,21 @@ test "threads come from the database of T3 with the folders of their subagents" 
         // The main checkout is for all threads of its project.
         assert r.threads.len() == 4
         for u in r.threads {
-            let .Some(o) = u.thread else { assert u.worktrees.len() == 1 && u.worktrees[0].path == "$root/nobody"; continue }
+            let .Some(o) = u.thread else { assert u.worktrees.len() == 1 && u.worktrees[0].path == as_shown("$root/nobody"); continue }
             if o.id == "scratch" {
                 // The folder counts without the worktree and the folder of a subagent in it.
-                assert o.state == .Open && u.folders.len() == 2 && u.worktrees.len() == 1 && u.worktrees[0].path == "$root/own/inner"
+                assert o.state == .Open && u.folders.len() == 2 && u.worktrees.len() == 1 && u.worktrees[0].path == as_shown("$root/own/inner")
                 let .Some(own) = d.find("$root/own") else { assert false; continue }
                 assert u.bytes == d.bytes(own) && u.bytes == u.folders[0].bytes + u.folders[1].bytes + u.worktrees[0].bytes
                 continue
             }
-            if o.id == "direct" { assert u.folders.is_empty() && u.worktrees.len() == 1 && u.worktrees[0].path == "$root/home"; continue }
+            if o.id == "direct" { assert u.folders.is_empty() && u.worktrees.len() == 1 && u.worktrees[0].path == as_shown("$root/home"); continue }
             assert o.id == "done" && o.title == "Title of done" && o.project == "App" && o.state == .Settled && u.worktrees.len() == 3
             for t in u.worktrees {
                 // Nothing is a day old here, so the best that a worktree can get is review.
-                if t.path == "$root/one" { assert t.verdict.level == .Review && t.verdict.reason.starts_with("Its thread is settled") }
-                if t.path == "$root/two" { assert t.verdict.reason == "Open PR #5" }
-                if t.path == "$root/loose" { assert t.verdict.level == .Keep }
+                if t.path == as_shown("$root/one") { assert t.verdict.level == .Review && t.verdict.reason.starts_with("Its thread is settled") }
+                if t.path == as_shown("$root/two") { assert t.verdict.reason == "Open PR #5" }
+                if t.path == as_shown("$root/loose") { assert t.verdict.level == .Keep }
             }
         }
         // Each state counts on its own, and everything once.
@@ -1191,7 +1191,7 @@ test "threads come from the database of T3 with the folders of their subagents" 
         let near = threads_below(root, "$root/two")
         assert near.len() == 1 && near[0].owner.id == "done" && near[0].folders == ["$root/two"] && near[0].agents.len() == 1
         // Another version of T3 is no reason to call anything safe.
-        assert run_tool("sqlite3", [file.clone(), "alter table orchestration_v2_projection_threads rename column deleted_at to gone_at"]) == ""
+        assert sqlite(file, "alter table orchestration_v2_projection_threads rename column deleted_at to gone_at") == ""
         assert read_threads(root) is .Err { .. }
         for t in tree_report(read_disk(root), false, read_threads(root)).worktrees { assert t.verdict.level != .Safe && t.threads.is_empty() }
         assert read_threads("$root/repo") is .Ok { value } && value.is_empty()
@@ -1653,10 +1653,10 @@ test "headings and rows of the threads agree with the level that is shown" {
     assert safe.contains("\nSettled · 23 MB in 2 threads · safe to delete\n    20 MB  1 worktree ") && safe.contains("\n     3 MB  1 worktree ")
 }
 
-priv fn add_thread(file: str, id: str, top: str, folder: str, more: str) -> str needs { std.sys.Process } {
+priv fn add_thread(file: str, id: str, top: str, folder: str, more: str) -> str needs { std.sys.Process, Shell, MakeDatabase } {
     // A thread can be younger than what it started, after an import.
     let created = if id == top { "2026-01-02" } else { "2026-01-01" }
-    run_tool("sqlite3", [file.clone(), "insert into orchestration_v2_projection_threads (thread_id, title, project_id, created_at, payload_json) values ('$id', 'Title\nof $id', 'p', '$created', json_patch('{\"lineage\":{\"rootThreadId\":\"$top\"},\"worktreePath\":\"$folder\"}', '$more'))"])
+    sqlite(file, "insert into orchestration_v2_projection_threads (thread_id, title, project_id, created_at, payload_json) values ('$id', 'Title\nof $id', 'p', '$created', json_patch('{\"lineage\":{\"rootThreadId\":\"$top\"},\"worktreePath\":\"${std.text.replace(as_t3_writes(folder), "\\", "\\\\")}\"}', '$more'))")
 }
 
 /// The part of T3's tables that Leech reads.
@@ -1668,7 +1668,7 @@ create table projection_projects (project_id, title, workspace_root, scripts_jso
 """
 
 test "the report on worktrees reads ignored names as they are" {
-    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, Shell, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("leechtrees")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = dir.path()
@@ -1974,7 +1974,7 @@ test "several machines are one disk with a folder for each" {
     let _ = a.seen()
     // All of a machine has a path too.
     for p in mut a.disk.parts { p.place = "/" }
-    assert path_text(a, 1) == "/" && path_text(a, 5) == "far:/" && path_text(a, 6) == "far:/cache"
+    assert path_text(a, 1) == as_shown("/") && path_text(a, 5) == "far:/" && path_text(a, 6) == "far:/cache"
 }
 
 test "a tick shows and hides a machine without a new scan" {
@@ -2346,7 +2346,7 @@ test "what another machine says about a folder has one line and names no other f
 }
 
 test "folders go to the Trash one after the other, as long as somebody hears it" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, Shell, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
         let t = Task { trash: true, asks: [Ask { node: 1, path: "" }, Ask { node: 2, path: "" }] }
         let heard: Vec<u64> = []
         for most in 0..4u64 {
@@ -2365,7 +2365,7 @@ test "only a full path that is certain goes to the Trash" {
 }
 
 test "cleanup checks the scanned directory identity before moving a path" {
-    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, Shell, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("leech")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = dir.path()

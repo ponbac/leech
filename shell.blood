@@ -1,0 +1,125 @@
+/// What Leech asks of Windows for the paths, programs and links of this computer, and for the database of T3.
+namespace leech
+
+shareable extern service Shell {
+    @target(os: "windows") fn open(window: u64, verb: u64, @ptr what: [u16], words: u64, folder: u64, show: i32) -> u64 = "ShellExecuteW"
+    @target(os: "windows") fn com_start(reserved: u64, model: u32) -> i32 = "CoInitializeEx"
+    @target(os: "windows") fn com_end() = "CoUninitialize"
+    @target(os: "windows") fn item(@ptr path: [u16]) -> u64 = "ILCreateFromPathW"
+    @target(os: "windows") fn free_item(item: u64) = "ILFree"
+    @target(os: "windows") fn select(item: u64, count: u32, more: u64, flags: u32) -> i32 = "SHOpenFolderAndSelectItems"
+    @target(os: "windows") fn open_file(@ptr path: [u16], access: u32, share: u32, security: u64, disposition: u32, flags: u32, template_handle: u64) -> u64 = "CreateFileW"
+    @target(os: "windows") fn real_name(file: u64, @ptr mut out: [u16], size: u32, flags: u32) -> u32 = "GetFinalPathNameByHandleW"
+    @target(os: "windows") fn close_file(file: u64) -> i32 = "CloseHandle"
+    @target(os: "windows") fn variable(@ptr name: [u16], @ptr mut out: [u16], size: u32) -> u32 = "GetEnvironmentVariableW"
+    @target(os: "windows") fn db_open(file: std.ffi.CStr, mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    @target(os: "windows") fn db_patience(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    @target(os: "windows") fn db_prepare(db: u64, query: std.ffi.CStr, size: i32, mut statement: u64, rest: u64) -> i32 = "sqlite3_prepare_v2"
+    @target(os: "windows") fn db_step(statement: u64) -> i32 = "sqlite3_step"
+    @target(os: "windows") fn db_text(statement: u64, column: i32) -> u64 = "sqlite3_column_text"
+    @target(os: "windows") fn db_size(statement: u64, column: i32) -> i32 = "sqlite3_column_bytes"
+    @target(os: "windows") fn db_finish(statement: u64) -> i32 = "sqlite3_finalize"
+    @target(os: "windows") fn db_close(db: u64) -> i32 = "sqlite3_close"
+    @target(os: "windows") fn copy(@ptr mut to: [u8], from: u64, size: u64) -> u64 = "memcpy"
+}
+
+/// Every path in Leech has `/`. Windows and its programs write `\`, so a path goes through the first of
+/// these when it comes from there, and through the second when a person sees it.
+fn with_slashes(path: str) -> str { if std.os.target_os() == 2 { std.text.replace(path, "\\", "/") } else { path.clone() } }
+fn as_shown(path: str) -> str { if std.os.target_os() == 2 { std.text.replace(path, "/", "\\") } else { path.clone() } }
+
+/// Whether `word` starts with the letter of a Windows drive: `D:`, `C:\Users` or `C:/Users`.
+fn names_drive(word: str) -> bool {
+    word.len() >= 2 && word.byte(1) == ':' && std.text.is_ascii_alnum(word.byte(0)) && !(word.byte(0) >= '0' && word.byte(0) <= '9')
+        && (word.len() == 2 || word.byte(2) == '/' || word.byte(2) == '\\')
+}
+
+/// The folder that a person on Windows means, from the folder `here` on. A quote is what is left of
+/// `"C:\my files\"`, because the last `\` took the meaning of the quote away.
+fn windows_typed(typed: str, here: str, home: str) -> str {
+    let path = if typed.ends_with("\"") { typed[0..typed.len() - 1].clone() } else { typed.clone() }
+    if path == "~" || path.starts_with("~/") || path.starts_with("~\\") { return windows_root("$home${path[1..path.len()]}", here) }
+    if path.len() == 2 && names_drive(path) { path.push("/") }
+    windows_root(path, here)
+}
+
+/// The path as the disk has it: no links, no short names such as `PROGRA~1`, and upper and lower case as
+/// they are, so that two names of one folder are the same text. Nothing when it is not there.
+fn windows_real(path: str) -> Option<str> needs { Shell } {
+    if std.os.target_os() != 2 { return .None }
+    // Any access, share all, OPEN_EXISTING, BACKUP_SEMANTICS.
+    let file = Shell.open_file(std.sys.to_win32_wide_path(path).view_of(), 0, 7, 0, 3, 0x0200_0000, 0)
+    if file == 0xFFFF_FFFF_FFFF_FFFF { return .None }
+    defer { let _ = Shell.close_file(file) }
+    let name = Vec.filled<u16>(32768, 0u16)
+    let len = { let out: [u16] = name.items.slice_mut(0, 32768); Shell.real_name(file, mut out, 32768, 0) }
+    if len == 0 || len >= 32768 { return .None }
+    let real = try { std.utf16.utf16_to_utf8_strict(name.view_of()[0..len.to_u64()])? } catch { std.Malformed { .. } => return .None }
+    .Some(plain_windows(real))
+}
+
+/// `\\?\C:\x` as `C:/x`, and `\\?\UNC\server\x` as `//server/x`.
+fn plain_windows(real: str) -> str {
+    let path = std.text.replace(real, "\\", "/")
+    if path.starts_with("//?/UNC/") { "//${path[8..path.len()]}" } else if path.starts_with("//?/") { path[4..path.len()].clone() } else { path }
+}
+
+/// Opens a link in the app that is for it, without a shell that could run a part of it.
+fn open_on_windows(link: str) needs { Shell } {
+    if std.os.target_os() != 2 { return }
+    let _ = Shell.open(0, 0, std.sys.utf8_to_utf16_nul(link).view_of(), 0, 0, 1)
+}
+
+/// Opens File Explorer with the file or folder at `path` selected.
+fn select_on_windows(path: str) needs { Shell } {
+    if std.os.target_os() != 2 { return }
+    let started = Shell.com_start(0, 2) >= 0
+    defer { if started { Shell.com_end() } }
+    let item = Shell.item(std.sys.utf8_to_utf16_nul(as_shown(path)).view_of())
+    if item == 0 { return }
+    let _ = Shell.select(item, 0, 0, 0)
+    Shell.free_item(item)
+}
+
+/// A folder that Windows or the user chose for programs or settings, with `/`. Nothing when it is not set.
+/// The workers have no `Env`.
+fn windows_folder(name: str) -> str needs { Shell } {
+    if std.os.target_os() != 2 { return "" }
+    let value = Vec.filled<u16>(32768, 0u16)
+    let len = { let out: [u16] = value.items.slice_mut(0, 32768); Shell.variable(std.sys.utf8_to_utf16_nul(name).view_of(), mut out, 32768) }
+    with_slashes(std.utf16.utf16_to_utf8_lossy(value.view_of()[0..len.to_u64()]))
+}
+
+/// The program to start for `name`. On Windows a new one is often not on the `PATH` of what runs already,
+/// so the folders that installers use come first. What is left are the absolute folders of `PATH`. The
+/// current folder never counts, because someone else can have put a program there.
+fn program(name: str) -> str needs { std.sys.Fs, Shell } {
+    if std.os.target_os() != 2 { return name.clone() }
+    for (variable, below) in windows_places(name) {
+        let folder = windows_folder(variable)
+        if names_drive(folder) && (std.sys.Fs.exists("$folder/$below") ?? false) { return "$folder/$below" }
+    }
+    name.clone()
+}
+
+fn windows_places(name: str) -> Vec<(str, str)> {
+    match name {
+        "git" => [("ProgramFiles", "Git/cmd/git.exe"), ("LOCALAPPDATA", "Programs/Git/cmd/git.exe"), ("USERPROFILE", "scoop/shims/git.exe"), ("LOCALAPPDATA", "Microsoft/WinGet/Links/git.exe")]
+        "gh" => [("ProgramFiles", "GitHub CLI/gh.exe"), ("LOCALAPPDATA", "Programs/GitHub CLI/gh.exe"), ("USERPROFILE", "scoop/shims/gh.exe"), ("LOCALAPPDATA", "Microsoft/WinGet/Links/gh.exe")]
+        "ssh" => [("SystemRoot", "System32/OpenSSH/ssh.exe"), ("ProgramFiles", "OpenSSH/ssh.exe"), ("ProgramFiles", "Git/usr/bin/ssh.exe"), ("LOCALAPPDATA", "Programs/Git/usr/bin/ssh.exe"), ("USERPROFILE", "scoop/apps/git/current/usr/bin/ssh.exe")]
+        _ => []
+    }
+}
+
+/// One word of a command that a person can paste: into PowerShell on Windows, else into `sh`. PowerShell
+/// also ends a text at a typographic quote.
+fn quoted(path: str) -> str { if std.os.target_os() == 2 { powershell_quote(path) } else { std.os.shell_quote(path) } }
+
+fn powershell_quote(path: str) -> str {
+    let out = path.clone()
+    for quote in ["'", "‘", "’", "‚", "‛"] { out = std.text.replace(out, quote, "$quote$quote") }
+    "'$out'"
+}
+
+/// What removes a folder for good.
+fn remove_command(path: str) -> str { if std.os.target_os() == 2 { "Remove-Item -Recurse -Force -LiteralPath ${quoted(path)}" } else { "rm -rf -- ${quoted(path)}" } }

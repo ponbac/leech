@@ -39,7 +39,7 @@ fn judge_item(d: Disk, it: Item, path: str, git: Git) -> Verdict {
     let declared = it.kind == .Node && (beside.marks & PACKAGE) != 0 || it.kind == .Rust && (beside.marks & CARGO) != 0
     if git == .Outside && !declared { return because(.Review, "No Git repository says that this is build output") }
     if days_since(it.touched, d.now) == 0 { return because(.Review, "The project changed in the last day") }
-    Verdict { level: .Safe, reason: it.kind.remedy(), command: .Some("rm -rf -- ${std.os.shell_quote(path)}") }
+    Verdict { level: .Safe, reason: it.kind.remedy(), command: .Some(remove_command(path)) }
 }
 
 /// What speaks against the item in the scan itself. A shared cache can hold checkouts that its
@@ -85,7 +85,7 @@ priv fn shared_reason(kind: Kind) -> str {
 }
 
 /// Asks Git about a folder. The path is never read as a pattern.
-fn git_says(path: str) -> Git needs { std.sys.Process, std.sys.Fs } {
+fn git_says(path: str) -> Git needs { std.sys.Process, std.sys.Fs, Shell } {
     let parent = std.path.parent(path) ?? "/"
     let at = parent.clone()
     while !(std.sys.Fs.exists(if at == "/" { "/.git" } else { "$at/.git" }) ?? true) {
@@ -135,7 +135,7 @@ fn judge_tree(d: Disk, it: Item, path: str, r: Review) -> Verdict {
     if why == "" { return because(.Review, "Clean and pushed. ${r.pull.text()}") }
     if days_since(it.touched, d.now) == 0 { return because(.Review, "$why, but it changed in the last day") }
     if !plain_path(path) || !plain_path(r.home) || r.home == "" { return because(.Review, why) }
-    Verdict { level: .Safe, reason: why, command: .Some("git -C ${std.os.shell_quote(r.home)} worktree remove -- ${std.os.shell_quote(path)}") }
+    Verdict { level: .Safe, reason: why, command: .Some("git -C ${quoted(as_shown(r.home))} worktree remove -- ${quoted(path)}") }
 }
 
 /// Whether a tool makes the ignored file or folder `name` of the worktree `tree` again.

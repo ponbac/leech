@@ -1,0 +1,100 @@
+namespace leech
+
+test "a folder can be typed the way of Windows" {
+    let (here, home) = ("C:\\Projects", "C:/Users/me")
+    let cases: Vec<(str, str)> = [
+        ("C:\\Users\\me", "C:/Users/me"), ("c:/x/../y", "c:/y"), (".\\x", "C:/Projects/x"), ("..", "C:/"), (".", "C:/Projects")
+        ("D:", "D:/"), ("D:\\", "D:/"), ("\\\\server\\share\\x", "//server/share/x")
+        ("~", "C:/Users/me"), ("~\\dev", "C:/Users/me/dev"), ("~/dev", "C:/Users/me/dev"), ("~x", "C:/Projects/~x")
+        // PowerShell 5 and cmd pass `"C:\my files\"` like this.
+        ("C:\\my files\"", "C:/my files")
+    ]
+    for (typed, folder) in cases { assert windows_typed(typed, here, home) == folder }
+    for word in ["D:", "c:\\x", "C:/x"] { assert names_drive(word) }
+    for word in ["", "D", "1:", "dev:", "C:x", "/x"] { assert !names_drive(word) }
+}
+
+test "Windows names a folder in a longer way" {
+    assert plain_windows("\\\\?\\C:\\Users\\me") == "C:/Users/me"
+    assert plain_windows("\\\\?\\UNC\\server\\share\\x") == "//server/share/x"
+}
+
+test "the names of one folder on Windows are the same" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.Host, std.sys.FsSys, Shell } {
+        let dir = std.r#test.TempDir.with_prefix("leechname")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        put("${dir.path()}/Långt namn/a.txt")?
+        let real = absolute("${dir.path()}\\långt NAMN\\", "")
+        assert real.ends_with("/Långt namn") && absolute(as_shown(real), "") == real && names_drive(real)
+        assert real_folders([as_shown(real), std.text.lower(real), "$real/gone"]) == [real]
+    }
+}
+
+test "a whole Windows drive holds its folders" {
+    assert within("C:/Users", "C:/") && within("C:/", "C:/") && !within("D:/Users", "C:/") && !within("C:/Users2", "C:/Users")
+    let d = Disk.new("C:/", 0)
+    d.merge(named(0, [("Users", 1)], 0))
+    d.merge(named(1, [("me", 2)], 0))
+    assert d.find("C:/Users/me") == Option.Some(2) && d.path(2) == "C:/Users/me"
+}
+
+test "PowerShell takes a quoted path as it is" {
+    assert powershell_quote("C:\\Ann's $$x\\a`b") == "'C:\\Ann''s $$x\\a`b'"
+    // These end a text there too.
+    assert powershell_quote("C:\\Ann’s") == "'C:\\Ann’’s'"
+}
+
+test "a folder of this Windows computer can be in the list of machines" {
+    if std.os.target_os() != 2 { return }
+    for text in ["D:", "C:\\my files", "c:/x", "\\\\server\\share", "~\\dev"] { assert place_named(text) == Option.Some(("", text.clone())) }
+    let places = first_places("[x] C:\\my files\n[ ] dev-1:~\n", [], "C:/Users/me")
+    assert places.len() == 2 && places[0].folder == "C:\\my files" && places[1].host == "dev-1"
+    assert file_text(places) == "[x] C:\\my files\n[ ] dev-1:~\n"
+}
+
+test "a folder of a Linux machine keeps the rules and the paths of Linux" {
+    let a = App { places: first_places("[x] far\n", [], "/"), keeps: true }
+    a.act(.Rescan)
+    let i = a.place_of("far") ?? 0
+    let news: Vec<Heard> = [.Machine(Machine { root: "/home/me", place: "~", ..machine() }), .Batch(named(0, [("Windows", 1)], 0)), .Batch(named(1, [("node_modules", 2)], PACKAGE)), .Batch(named(2, [], 0))]
+    for what in move news { a.hear(News { slot: a.places[i].slot, turn: a.turns[a.places[i].slot], what: move what }) }
+    a.hear(News { slot: a.places[i].slot, turn: a.turns[a.places[i].slot], what: .End("") })
+    // On this computer such a folder would belong to Windows.
+    assert a.disk.items.len() == 1 && a.disk.items[0].node == 2
+    assert path_text(a, 2) == "far:~/Windows/node_modules" && root_name(a.disk) == "far:~"
+}
+
+test "another Windows computer is not taken for a broken one" {
+    let clear = "Leech cannot show the disk of another Windows computer"
+    assert ssh_problem("'sh' är inte igenkänt som ett internt kommando,\r\nprogram eller kommandofil.\r\n") == clear
+    assert ssh_problem("sh : The term 'sh' is not recognized\r\n    + FullyQualifiedErrorId : CommandNotFoundException\r\n") == clear
+    assert ssh_problem("me@far: Permission denied (publickey).\n") == "me@far: Permission denied (publickey)."
+}
+
+test "programs come from where Windows installs them, or by name from PATH" {
+    provide { std.sys.Host, Shell } {
+        let git = program("git")
+        assert git == "git" || std.os.target_os() == 2 && names_drive(git) && std.sys.Fs.exists(git)?
+        assert program("docker") == "docker"
+    }
+}
+
+extern service MakeDatabase {
+    @target(os: "windows") fn run(db: u64, statements: std.ffi.CStr, each: u64, with: u64, problem: u64) -> i32 = "sqlite3_exec"
+}
+
+/// Changes a sample database, and returns what went wrong, or nothing.
+fn sqlite(file: str, statements: str) -> str needs { std.sys.Process, Shell, MakeDatabase } {
+    if std.os.target_os() != 2 { return run_tool("sqlite3", [file.clone(), statements.clone()]) }
+    provide { std.mem.Arena } {
+        let db: u64 = 0
+        defer { let _ = Shell.db_close(db) }
+        // SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        let good = try { Shell.db_open(std.ffi.CStr.from_str(file)?, mut db, 6, 0) == 0 && MakeDatabase.run(db, std.ffi.CStr.from_str(statements)?, 0, 0, 0) == 0 } catch { std.Malformed { .. } => false }
+        if good { "" } else { "sqlite failed" }
+    }
+}
+
+/// A folder as T3 writes it. On Windows that has `\`, and upper and lower case can differ from the disk.
+fn as_t3_writes(folder: str) -> str { if std.os.target_os() == 2 { std.text.lower(as_shown(folder)) } else { folder.clone() } }

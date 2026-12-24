@@ -1,0 +1,25 @@
+/// Windows has no `sqlite3` program, but a SQLite of its own in System32.
+namespace leech
+
+/// The first text that `query` gives, read without a change to the file. Nothing when that fails.
+fn query_on_windows(file: str, query: str) -> Option<str> needs { Shell } {
+    if std.os.target_os() != 2 { return .None }
+    provide { std.mem.Arena } {
+        let (db, statement) = (0u64, 0u64)
+        // Even a database that did not open has to be closed.
+        defer { let _ = Shell.db_finish(statement); let _ = Shell.db_close(db) }
+        let ready = try {
+            // SQLITE_OPEN_READONLY
+            Shell.db_open(std.ffi.CStr.from_str(file)?, mut db, 1, 0) == 0 && Shell.db_patience(db, 2000) == 0
+                && Shell.db_prepare(db, std.ffi.CStr.from_str(query)?, -1, mut statement, 0) == 0
+        } catch { std.Malformed { .. } => false }
+        // SQLITE_ROW
+        if !ready || Shell.db_step(statement) != 100 { return .None }
+        let at = Shell.db_text(statement, 0)
+        let size = Shell.db_size(statement, 0).to_u64()
+        if at == 0 { return .None }
+        let data = std.bytes.Bytes.zeroed(size)
+        if size > 0 { let out: [u8] = data.slice_mut(0, size); let _ = Shell.copy(mut out, at, size) }
+        .Some(std.text.from_utf8_lossy(data.view_of()))
+    }
+}

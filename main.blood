@@ -2,7 +2,7 @@
 namespace leech
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, Folder, ui.WindowHost, Skin, Volume, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, Folder, Shell, ui.WindowHost, Skin, Volume, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args = std.os.args()
         if !args.is_empty() && is_command(args[0]) { return run_command(args) }
         if !args.is_empty() && args[0] == "agent" { return run_agent(args.view_of()[1..args.len()]) }
@@ -11,9 +11,9 @@ pub fn main() -> u8 {
         let end: u64 = 0
         while end < args.len() && !args[end].starts_with("-") {
             if remote_of(args[end]) is .Some(place) { asked.push(place) } else {
-                let folder = absolute(args[end])
-                if !(std.sys.Fs.exists(folder) ?? false) { std.sys.Stdio.eprintln("leech: $folder does not exist"); return 1 }
-                if is_windows_file(folder) { std.sys.Stdio.eprintln("leech: $folder is not a folder"); return 1 }
+                let folder = absolute(args[end], home_folder())
+                if !(std.sys.Fs.exists(folder) ?? false) { std.sys.Stdio.eprintln("leech: ${as_shown(folder)} does not exist"); return 1 }
+                if is_windows_file(folder) { std.sys.Stdio.eprintln("leech: ${as_shown(folder)} is not a folder"); return 1 }
                 asked.push(("", folder))
             }
             end += 1
@@ -43,7 +43,7 @@ pub fn main() -> u8 {
 }
 
 fn home_folder() -> str needs { std.sys.Env } {
-    if std.os.target_os() == 2 { std.text.replace(std.sys.Env.var("USERPROFILE") ?? "C:/", "\\", "/") } else { std.sys.Env.var("HOME") ?? "/" }
+    if std.os.target_os() == 2 { with_slashes(std.sys.Env.var("USERPROFILE") ?? "C:/") } else { std.sys.Env.var("HOME") ?? "/" }
 }
 
 /// What the window needs to know about a folder and its machine before the scan.
@@ -59,18 +59,19 @@ fn home_folder() -> str needs { std.sys.Env } {
 }
 
 /// The folder that the user typed, on this machine. `home` is the one of the user.
-fn this_machine(typed: str, home: str) -> Result<Machine, str> needs { std.sys.Fs, std.sys.FsSys, std.sys.Clock, Volume } {
-    let root = if typed == "~" || typed.starts_with("~/") { "$home${typed[1..typed.len()]}" } else { absolute(typed) }
-    if !(std.sys.Fs.exists(root) ?? false) { return .Err { error: "$root does not exist" } }
+fn this_machine(typed: str, home: str) -> Result<Machine, str> needs { std.sys.Fs, std.sys.FsSys, std.sys.Clock, Volume, Shell } {
+    let root = if std.os.target_os() != 2 && (typed == "~" || typed.starts_with("~/")) { "$home${typed[1..typed.len()]}" } else { absolute(typed, home) }
+    if !(std.sys.Fs.exists(root) ?? false) { return .Err { error: "${as_shown(root)} does not exist" } }
     let whole = root == "/" || std.os.target_os() == 2 && root.len() == 3 && root.ends_with(":/")
     .Ok { value: Machine { root: real_root(root), place: short_place(root, home), whole, now: seconds_now(), linux: std.os.linux(), space: space_of(root) } }
 }
 
-/// The path that the user typed, from the current folder on.
-fn absolute(path: str) -> str needs { std.sys.FsSys } {
+/// The path that the user typed, from the current folder on. No shell of Windows puts the folder of the
+/// user in the place of `~`.
+fn absolute(path: str, home: str) -> str needs { std.sys.FsSys, Shell } {
     let win = std.os.target_os() == 2
     let here = try { std.sys.cwd()? } catch { std.sys.IoError { .. } => if win { "C:/" } else { "/" } }
-    if win { windows_root(path, here) } else if path.starts_with("/") { path.clone() } else { std.path.normalize(std.path.join(here, path)) }
+    if win { let full = windows_typed(path, here, home); windows_real(full) ?? full } else if path.starts_with("/") { path.clone() } else { std.path.normalize(std.path.join(here, path)) }
 }
 
 /// Whether `path` is a file on Windows. Elsewhere the scan says so.
@@ -93,7 +94,7 @@ fn real_root(root: str) -> str needs { std.sys.Fs } {
 
 /// The path that other tools expect for a path on the data volume.
 fn usual_path(path: str) -> str needs { std.sys.Fs } {
-    if std.os.target_os() == 2 { return std.text.replace(path, "/", "\\") }
+    if std.os.target_os() == 2 { return as_shown(path) }
     if std.os.target_os() != 1 { return path.clone() }
     let data = "/System/Volumes/Data"
     if path == data { return "/" }
@@ -160,7 +161,7 @@ fn same_folder(path: str, identity: FolderId) -> bool needs { std.os.Libc } {
 
 /// Runs the slow desktop tools away from the window's thread. Only that one can read the environment,
 /// so it says where the list of the machines is.
-fn work_off(jobs: std.sync.Channel<Job>, notes: std.sync.Channel<str>, machines: str) needs { std.sys.Process, std.sys.Fs } {
+fn work_off(jobs: std.sync.Channel<Job>, notes: std.sync.Channel<str>, machines: str) needs { std.sys.Process, std.sys.Fs, Shell } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
         match move job {
@@ -168,9 +169,7 @@ fn work_off(jobs: std.sync.Channel<Job>, notes: std.sync.Channel<str>, machines:
             .Read { .. } | .Do { .. } => {}
             .Save { text } => { if !save_file(machines, text) { let _ = notes.try_send("Leech cannot save the list of machines.") } }
             .Reveal { path } => {
-                if std.os.target_os() == 2 {
-                    let _ = run_tool("C:\\Windows\\explorer.exe", ["/select,", usual_path(path)])
-                } else { reveal_path(path) }
+                if std.os.target_os() == 2 { select_on_windows(path) } else { reveal_path(path) }
             }
             .OpenFolder { path } => { let _ = run_tool("/usr/bin/open", ["-a", "Finder", usual_path(path)]) }
             .Open { link } => open_apart(link)
@@ -181,6 +180,7 @@ fn work_off(jobs: std.sync.Channel<Job>, notes: std.sync.Channel<str>, machines:
 
 /// The machines that the window can show, and which of them are ticked.
 priv fn machines_file() -> str needs { std.sys.Env } {
+    if std.os.target_os() == 2 { return "${with_slashes(std.sys.Env.var("APPDATA") ?? "${home_folder()}/AppData/Roaming")}/leech/machines" }
     let set = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
     "${if set.starts_with("/") { set } else { "${home_folder()}/.config" }}/leech/machines"
 }
@@ -207,7 +207,8 @@ fn trash_path(at: str) -> str needs { std.sys.Process } {
 }
 
 /// Opens a folder or a link in the app that is for it.
-priv fn open_apart(what: str) needs { std.sys.Process } {
+priv fn open_apart(what: str) needs { std.sys.Process, Shell } {
+    if std.os.target_os() == 2 { open_on_windows(what); return }
     if std.os.target_os() == 1 { let _ = run_tool("/usr/bin/open", [what.clone()]); return }
     // xdg-open can stay until that app closes, so it gets a session of its own.
     let cmd = std.sys.command("setsid")
@@ -217,7 +218,7 @@ priv fn open_apart(what: str) needs { std.sys.Process } {
     let _ = output(cmd)
 }
 
-fn reveal_path(path: str) needs { std.sys.Process, std.sys.Fs } {
+fn reveal_path(path: str) needs { std.sys.Process, std.sys.Fs, Shell } {
     if std.os.target_os() == 1 { let _ = run_tool("/usr/bin/open", ["-R", usual_path(path)]); return }
     // xdg-open cannot select the item. Open only its containing directory, not the item
     // itself. Keep a trailing slash so a non-directory cannot be opened as a file.
@@ -256,7 +257,7 @@ fn time_scan(folder: str) -> u8 needs { std.tasks.Tasks, std.os.Libc, std.sys.Cl
 
 /// Shows the window until the user closes it. A reader starts for each machine that has to be read, and
 /// for each task.
-fn window(move app: App, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<str>) -> u8 needs { ui.WindowHost, Skin, std.tasks.Tasks, std.os.Libc, Folder, Volume, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process } {
+fn window(move app: App, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<str>) -> u8 needs { ui.WindowHost, Skin, std.tasks.Tasks, std.os.Libc, Folder, Volume, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, Shell } {
     let (w, h) = (1440.0f32, 900.0f32)
     let sh = open_window(w, h, .Standard { unified_toolbar: true, min_w_pt: 900.0, min_h_pt: 640.0 })
     if !sh.is_open() { return 2 }
@@ -278,7 +279,7 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<st
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
             let open = sh.poll_inputs_with(if moving { 1 } else { 60 }, mut into, mut scene, mut app, ui.OutlineText {}, draw, react)
             if !open { break }
-            if std.mem.replace(mut app.copy_path, .None) is .Some(path) { let _ = sh.clipboard_write(usual_path(path)) }
+            if std.mem.replace(mut app.copy_path, .None) is .Some(path) { let _ = sh.clipboard_write(if std.os.target_os() == 1 { usual_path(path) } else { path }) }
             line.want(app.turns)
             for j in std.mem.replace(mut app.jobs, []) {
                 let r = match j {

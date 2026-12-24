@@ -160,10 +160,12 @@ fn linux_system(path: str) -> bool {
 /// Whether projects can live in the folder `name`, given the answer for its parent. A git checkout
 /// is always a project, so worktrees in hidden folders count. A `node_modules` that is not bloat
 /// itself has lost its project, so what is in it cannot be installed again.
-priv fn holds_projects(name: str, own: u32, parent: bool) -> bool {
+priv fn holds_projects(name: str, own: u32, parent: bool) -> bool { holds_projects_on(std.os.target_os() == 2, name, own, parent) }
+
+priv fn holds_projects_on(windows: bool, name: str, own: u32, parent: bool) -> bool {
     if (own & GIT) != 0 { return true }
     if !parent { return false }
-    if std.os.target_os() == 2 { return windows_project_folder(name) }
+    if windows { return windows_project_folder(name) }
     !name.starts_with(".") && name != "Library" && name != "System" && name != "extensions" && name != "node_modules" && !name.ends_with(".app")
 }
 
