@@ -135,6 +135,11 @@ fn review_tree(path: str) -> Review needs { std.sys.Process, std.sys.Fs } {
             r.ignored.push(entry[3..(if entry.ends_with("/") { entry.len() - 1 } else { entry.len() })].clone())
         }
     }
+    // A person can tell Git to overlook changes in a file. `git status` then says nothing about it.
+    if r.local == .Clean || r.local == .Ignored {
+        let .Some(files) = git_at(path, ["ls-files", "-v"]) else { r.local = .Unknown; return r }
+        for line in files.split("\n") { if line != "" && !line.starts_with("H ") { r.held = "Git does not check all of its files for changes"; break } }
+    }
     let upstream = git_at(path, ["rev-parse", "--symbolic-full-name", "@{upstream}"]) ?? ""
     let ahead: Option<str> = if upstream.starts_with("refs/remotes/") { git_at(path, ["rev-list", "--count", "@{upstream}..HEAD"]) } else { .None }
     if ahead is .Some(n) { r.remote = if n == "0" { .Upstream } else { .Ahead }; r.ahead = n }

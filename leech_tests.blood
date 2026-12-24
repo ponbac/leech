@@ -858,6 +858,7 @@ test "a worktree is safe only when its commit is merged and no file gets lost" {
         (judge(side(GIT, 0), merged), .Keep)
         (judge(side(MOUNT, 0), merged), .Keep)
         (judge(side(DENIED, 0), merged), .Review)
+        (judge(side(VENV, 0), merged), .Review)
         (judge(side(0, 172000), merged), .Review)
     ]
     for (v, level) in cases { assert v.level == level && v.command is .None }
@@ -882,6 +883,12 @@ test "the report on worktrees reads ignored names as they are" {
         assert t.local == .Ignored && t.pushed && t.verdict.reason == "Clean and pushed. PR not checked"
         put("$root/side/å b/ö.secret")?
         assert tree_report(read_disk(root), false).worktrees[0].verdict.reason.ends_with(": å b/ö.secret")
+        for flag in ["assume-unchanged", "skip-worktree"] {
+            assert run_tool("git", ["-C", "$root/side", "update-index", "--$flag", ".gitignore"]) == ""
+            assert tree_report(read_disk(root), false).worktrees[0].verdict.level == .Keep
+            assert run_tool("git", ["-C", "$root/side", "update-index", "--no-$flag", ".gitignore"]) == ""
+        }
+        assert tree_report(read_disk(root), false).worktrees[0].verdict.level == .Review
     }
 }
 
