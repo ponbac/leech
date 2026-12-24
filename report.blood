@@ -1,5 +1,5 @@
-/// `leech report` and `leech worktrees`: what fills a disk and what can go, for people and for
-/// agents. Both only read. They print commands and never run one that deletes.
+/// `leech report`, `leech worktrees` and `leech threads`: what fills a disk and what can go, for people and for
+/// agents. They only read. They print commands and never run one that deletes.
 namespace leech
 
 /// See what fills a disk, and what is safe to delete. Nothing here deletes.
@@ -18,9 +18,18 @@ namespace leech
     Worktrees {
         @cli.Command(positional: true, help: "Folder to read", default: "/") path: str
         @cli.Command(help: "Print one JSON object") json: bool
-        @cli.Command(help: "Ask GitHub for the pull requests, with gh. Without it no worktree is safe") online: bool
+        @cli.Command(help: "Ask GitHub for the pull requests, with gh. Without it only the worktree of a finished T3 thread can be safe") online: bool
         @cli.Command(help: "Only this level") level: Option<Level>
         @cli.Command(value_name: "N", help: "Print the largest N, or 0 for all. Totals always count everything", default: "25") limit: u64
+    }
+    /// Show the threads of T3 Code, the space that each one takes and what can go
+    Threads {
+        @cli.Command(positional: true, help: "Folder to read. The default is T3's own, ~/.t3 or T3CODE_HOME") path: Option<str>
+        @cli.Command(help: "Print one JSON object") json: bool
+        @cli.Command(help: "Ask GitHub for the pull requests, with gh") online: bool
+        @cli.Command(value_name: "TEXT", help: "Only threads with TEXT in the title, project or id, with their worktrees and commands") find: Option<str>
+        @cli.Command(help: "Only worktrees of this level") level: Option<Level>
+        @cli.Command(value_name: "N", help: "Print the largest N of every list, or 0 for all. Totals always count everything", default: "25") limit: u64
     }
 }
 
@@ -28,7 +37,7 @@ namespace leech
 fn is_command(word: str) -> bool { COMMANDS.contains(word) }
 
 /// The names in `Cli`, and what its parser answers by itself.
-priv const COMMANDS: Vec<str> = ["report", "worktrees", "help", "--help", "-h", "--help-all"]
+priv const COMMANDS: Vec<str> = ["report", "worktrees", "threads", "help", "--help", "-h", "--help-all"]
 
 @derive(Copy) pub struct Size { bytes: u64 }
 
@@ -105,6 +114,7 @@ priv const SCHEMA: u64 = 1
     path: str
     /// Nothing on a detached head.
     branch: str
+    /// Without other worktrees in it.
     bytes: u64
     days: u64
     @std.Json(flatten: true) verdict: Verdict
@@ -112,7 +122,27 @@ priv const SCHEMA: u64 = 1
     /// Whether a remote has the commit, as far as Git or GitHub said.
     pushed: bool
     pull_request: Pull
+    /// The T3 threads that work in it.
+    threads: Vec<Owner>
 }
+
+/// A thread with the folders that it and its subagents work in. One with several threads is in the
+/// list of each.
+@derive(std.Json) pub struct ThreadUse {
+    /// Nothing for the worktrees that no thread uses.
+    thread: Option<Owner>
+    bytes: u64 = 0
+    totals: Totals = Totals {}
+    worktrees: Vec<Tree> = []
+    /// Folders that are not in a linked worktree. Their files can be nowhere else, so all are to keep.
+    folders: Vec<Large> = []
+}
+
+/// The threads in one state, or without a state the worktrees that no thread uses.
+@derive(Copy, std.Json) pub struct StateUse { state: Option<Phase>, threads: u64, totals: Totals }
+
+/// A folder that several threads share counts once in `totals`, and once in each of their `states`.
+@derive(std.Json) pub struct ThreadReport { schema: u64, root: str, online: bool, totals: Totals, states: Vec<StateUse>, threads: Vec<ThreadUse> }
 
 @derive(std.Json) pub struct TreeReport { schema: u64, root: str, online: bool, totals: Totals, worktrees: Vec<Tree> }
 
@@ -127,7 +157,7 @@ fn Totals.add(mut t: Totals, level: Level, bytes: u64) {
 /// Enough to keep the disk busy with Git's small reads.
 priv const CHECKS: u64 = 16
 
-pub fn run_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume } {
+pub fn run_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume } {
     // `help report` is `report --help`.
     let words = args.clone()
     if words[0] == "help" { words = args.view_of()[1..args.len()].to_vec(); words.push("--help") }
@@ -141,9 +171,20 @@ pub fn run_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.
         }
         .Worktrees { path, json, online, level, limit } => {
             let .Some(d) = scanned(path) else { return 1 }
-            let r = tree_report(d, online)
+            let threads = read_threads(t3_home())
+            if threads is .Err { error } { std.sys.Stdio.eprintln("leech: $error") }
+            let r = tree_report(d, online, threads)
             if level is .Some(only) { r.worktrees.retain(|t: Tree| -> bool { t.verdict.level == only }) }
             if json { cut(mut r.worktrees, limit); print(std.json.encode(r)) } else { print(r.text(limit)) }
+        }
+        .Threads { path, json, online, find, level, limit } => {
+            let threads = match read_threads(t3_home()) { .Ok { value } => value, .Err { error } => { std.sys.Stdio.eprintln("leech: $error"); return 1 } }
+            if threads.is_empty() { std.sys.Stdio.eprintln("leech: T3 Code has no threads with a folder of their own in ${t3_home()}"); return 1 }
+            let .Some(d) = scanned(path ?? t3_home()) else { return 1 }
+            let r = thread_report(d, online, threads)
+            if find is .Some(text) { r.threads.retain(|u: ThreadUse| -> bool { u.thread is .Some(o) && o.has(text) }) }
+            if level is .Some(only) { r.retain(only) }
+            if json { cut(mut r.threads, limit); for u in mut r.threads { cut(mut u.worktrees, limit); cut(mut u.folders, limit) }; print(std.json.encode(r)) } else { print(r.text(limit, find.is_some(), level)) }
         }
     }
 }
@@ -201,7 +242,7 @@ fn report(d: Disk, min: u64, older: u64) -> Report needs { std.sys.Process, std.
     let notes: Vec<str> = []
     if d.denied > 0 { notes.push("Folders that could not be read, whose space is missing here: ${count_text(d.denied)}.") }
     let trees = Total {}
-    for it in d.items { if it.kind == .Tree { trees.count += 1; if !d.in_tree(it.node) { trees.bytes += d.bytes(it.node) } } }
+    for bytes in d.own_sizes(d.trees).values() { trees.count += 1; trees.bytes += bytes }
     Report {
         schema: SCHEMA, root: usual_path(d.root), bytes: d.bytes(0), files: d.files, unreadable: d.denied, volumes, totals, items
         folders: d.heavy(), large_files: d.large(min, older, taken), worktrees: trees, docker: docker(d.root, mut notes), notes
@@ -276,33 +317,122 @@ priv fn ask(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process
     output(cmd)
 }
 
-fn tree_report(d: Disk, online: bool) -> TreeReport needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+fn tree_report(d: Disk, online: bool, threads: Result<Vec<Thread>, str>) -> TreeReport needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     let trees: Vec<Item> = []
     for it in d.items { if it.kind == .Tree { trees.push(it) } }
+    let own = d.own_sizes(d.trees)
     let found = std.tasks.for_n_bounded(trees.len(), CHECKS, |i: u64| -> Tree {
         let it = trees[i]
         let path = usual_path(d.path(it.node))
         let r = review_tree(path)
         // GitHub cannot change the verdict on the others.
         if online && (r.local == .Clean || r.local == .Ignored) && r.held == "" && !r.main { r.ask_github(path) }
+        r.ask_threads(threads, path)
         let verdict = judge_tree(d, it, path, r)
-        Tree { path, branch: r.branch.clone(), bytes: d.bytes(it.node), days: it.age_days(d.now), verdict, local: r.local, pushed: r.remote.has_head() || r.pull.state == .Merged, pull_request: r.pull }
+        Tree { path, branch: r.branch.clone(), bytes: own.get(it.node) ?? 0, days: it.age_days(d.now), verdict, local: r.local, pushed: r.remote.has_head() || r.pull.state == .Merged, pull_request: r.pull, threads: owners(threads, path) }
     })
     let totals = Totals {}
     for t in found { totals.add(t.verdict.level, t.bytes) }
+    found.sort_by { (a: Tree, b: Tree) -> Ordering => b.bytes.cmp(a.bytes) }
     TreeReport { schema: SCHEMA, root: usual_path(d.root), online, totals, worktrees: found }
 }
 
-/// Whether the worktree at `node` is inside another one.
+priv fn owners(threads: Result<Vec<Thread>, str>, path: str) -> Vec<Owner> {
+    let out: Vec<Owner> = []
+    if threads is .Ok { value } { for i in users(value, path) { out.push(value[i].owner.clone()) } }
+    out
+}
+
+priv fn ThreadUse.state(u: ThreadUse) -> Option<Phase> { if u.thread is .Some(o) { .Some(o.state) } else { .None } }
+
+/// The project in front of something else, when there is one.
+priv fn Owner.named(o: Owner) -> str { if o.project == "" { "" } else { "${o.project} · " } }
+
+fn Owner.has(o: Owner, text: str) -> bool { std.text.lower("${o.title}\n${o.project}\n${o.id}").contains(std.text.lower(text)) }
+
+/// The worktrees below `d` by thread, and the other folders that threads work in.
+fn thread_report(d: Disk, online: bool, threads: Vec<Thread>) -> ThreadReport needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+    let TreeReport { totals, worktrees, root, .. } = tree_report(d, online, .Ok { value: threads.clone() })
+    let uses: Vec<ThreadUse> = []
+    for t in threads { uses.push(ThreadUse { thread: .Some(t.owner.clone()) }) }
+    let nobody = ThreadUse { thread: .None }
+    for t in move worktrees {
+        let mine = users(threads, t.path)
+        for i in mine { uses[i].totals.add(t.verdict.level, t.bytes); uses[i].worktrees.push(t.clone()) }
+        if mine.is_empty() { nobody.totals.add(t.verdict.level, t.bytes); nobody.worktrees.push(move t) }
+    }
+    uses.push(move nobody)
+    let homes: Vec<(u64, u32)> = []
+    let places = d.trees.clone()
+    for i in 0..threads.len() {
+        for f in threads[i].folders {
+            let .Some(node) = d.find(f) else { continue }
+            if d.in_tree(node) { continue }
+            homes.push((i, node))
+            if !places.contains(node) { places.push(node) }
+        }
+    }
+    let own = d.own_sizes(places)
+    for node in places { if !d.in_tree(node) { totals.add(.Keep, own.get(node) ?? 0) } }
+    for (i, node) in homes {
+        let folder = Large { bytes: own.get(node) ?? 0, ..d.large_at(node) }
+        uses[i].totals.add(.Keep, folder.bytes)
+        uses[i].folders.push(move folder)
+    }
+    uses.retain(|u: ThreadUse| -> bool { !u.worktrees.is_empty() || !u.folders.is_empty() })
+    for u in mut uses {
+        u.bytes = u.totals.sum(.None).bytes
+        u.folders.sort_by { (a: Large, b: Large) -> Ordering => b.bytes.cmp(a.bytes) }
+    }
+    uses.sort_by { (a: ThreadUse, b: ThreadUse) -> Ordering => b.bytes.cmp(a.bytes) }
+    ThreadReport { schema: SCHEMA, root, online, totals, states: state_uses(uses), threads: uses }
+}
+
+priv const STATES: [Option<Phase>; 7] = [.Some(.Settled), .Some(.Archived), .Some(.Deleted), .Some(.Snoozed), .Some(.Open), .Some(.Running), .None]
+
+priv fn state_uses(uses: Vec<ThreadUse>) -> Vec<StateUse> {
+    let out: Vec<StateUse> = []
+    for state in STATES {
+        let sum = StateUse { state, threads: 0, totals: Totals {} }
+        let seen = std.Set.new<str>()
+        let any = false
+        for u in uses {
+            if u.state() != state { continue }
+            any = true
+            if state.is_some() { sum.threads += 1 }
+            for t in u.worktrees { if seen.insert(t.path.clone()) { sum.totals.add(t.verdict.level, t.bytes) } }
+            for f in u.folders { if seen.insert(f.path.clone()) { sum.totals.add(.Keep, f.bytes) } }
+        }
+        if any { out.push(move sum) }
+    }
+    out
+}
+
+/// The bytes of each of `places`. One inside another counts on its own, not for the one around it.
+priv fn Disk.own_sizes(d: Disk, places: Vec<u32>) -> std.Map<u32, u64> {
+    let own = std.Map.new<u32, u64>()
+    for p in places { own.insert(p, d.bytes(p)) }
+    for p in places {
+        let at = p
+        while at != 0 {
+            at = d.parent(at)
+            if own.contains(at) { own.insert(at, (own.get(at) ?? 0) - d.bytes(p)); break }
+        }
+    }
+    own
+}
+
+/// Whether `node` is a worktree or in one.
 priv fn Disk.in_tree(d: Disk, node: u32) -> bool {
     let at = node
-    while at != 0 { at = d.parent(at); if (d.nodes[at.to_u64()].marks & LINKED) != 0 { return true } }
-    false
+    while at != 0 && (d.nodes[at.to_u64()].marks & LINKED) == 0 { at = d.parent(at) }
+    (d.nodes[at.to_u64()].marks & LINKED) != 0
 }
 
 /// The node of an absolute path, when the scan has it.
 fn Disk.find(d: Disk, path: str) -> Option<u32> {
-    if within(path, d.root) { d.find_from(0, path[(if d.root == "/" { 0 } else { d.root.len() })..path.len()].clone()) } else { .None }
+    let name = name_in(d.root, path)
+    if within(name, d.root) { d.find_from(0, name[(if d.root == "/" { 0 } else { d.root.len() })..name.len()].clone()) } else { .None }
 }
 
 /// The node at `path` below the folder `node`.
@@ -396,6 +526,12 @@ priv fn section_large(mut out: str, title: str, list: Vec<Large>, limit: u64) {
     put_rows(mut out, rows, limit)
 }
 
+/// The total of one level, or of all.
+fn Totals.sum(t: Totals, only: Option<Level>) -> Total {
+    if only is .Some(level) { return t.of(level) }
+    Total { count: t.safe.count + t.review.count + t.keep.count, bytes: t.safe.bytes + t.review.bytes + t.keep.bytes }
+}
+
 fn Totals.of(t: Totals, level: Level) -> Total { match level { .Safe => t.safe, .Review => t.review, .Keep => t.keep } }
 
 fn Report.text(r: Report, limit: u64) -> str {
@@ -425,15 +561,66 @@ fn Report.text(r: Report, limit: u64) -> str {
 
 fn TreeReport.text(r: TreeReport, limit: u64) -> str {
     let out = "Linked Git worktrees below ${r.root}\n"
-    for level in LEVELS {
-        let rows: Vec<str> = []
-        for t in r.worktrees {
-            if t.verdict.level != level { continue }
-            rows.push("${row(t.bytes, [(age_text(t.days), 14)])} ${t.path}\n           ${if t.branch == "" { "Detached HEAD" } else { t.branch.clone() }}: ${t.verdict.command ?? t.verdict.reason}\n")
-        }
-        section(mut out, level, r.totals.of(level), rows, limit)
-    }
+    put_trees(mut out, r.worktrees, limit)
     if r.worktrees.is_empty() { out.push("\nNone found.\n") }
     out.push(if r.online { "\nLeech deletes nothing here." } else { "\nLeech deletes nothing here. `--online` also asks GitHub for the pull requests." })
     out
+}
+
+/// Leaves only the folders of one level. The totals still count everything.
+fn ThreadReport.retain(mut r: ThreadReport, only: Level) {
+    for u in mut r.threads { u.worktrees.retain(|t: Tree| -> bool { t.verdict.level == only }); if only != .Keep { u.folders.clear() } }
+    r.threads.retain(|u: ThreadUse| -> bool { !u.worktrees.is_empty() || !u.folders.is_empty() })
+    r.threads.sort_by { (a: ThreadUse, b: ThreadUse) -> Ordering => b.totals.of(only).bytes.cmp(a.totals.of(only).bytes) }
+}
+
+/// One line per thread by state, or with `detail` the folders of each thread. `only` says that just
+/// the folders of this level are left.
+fn ThreadReport.text(r: ThreadReport, limit: u64, detail: bool, only: Option<Level>) -> str {
+    let out = "T3 threads with folders below ${r.root}\n"
+    if r.threads.is_empty() { out.push("\nNone found.\n") }
+    if detail {
+        for i in 0..r.threads.len() {
+            if limit > 0 && i == limit { out.push("\n… ${count_text(r.threads.len() - limit)} more threads. --limit 0 shows all\n"); break }
+            let u: view ThreadUse = r.threads[i]
+            let .Some(o) = u.thread else { continue }
+            out.push("\n${o.title}\n${o.named()}${o.state.title()} · ${size_text(u.totals.sum(only).bytes)} · ${o.id}\n")
+            put_trees(mut out, u.worktrees, limit)
+            section_large(mut out, "Keep · its own folder, whose files can be nowhere else", u.folders, limit)
+        }
+    } else {
+        for s in r.states {
+            let rows: Vec<str> = []
+            for u in r.threads {
+                if u.state() != s.state { continue }
+                let all = u.totals.sum(only)
+                let what = "${count_text(all.count)} ${if u.folders.is_empty() { "worktree" } else { "folder" }}${if all.count == 1 { "" } else { "s" }}"
+                let name = if u.thread is .Some(o) { "${o.named()}${o.title}" } else { "Used by no thread" }
+                rows.push("${row(all.bytes, [(what, 14), (if u.totals.safe.count == 0 || only.is_some() { "" } else { "${size_text(u.totals.safe.bytes)} safe" }, 13)])} $name\n")
+            }
+            if rows.is_empty() { continue }
+            let all = size_text(s.totals.sum(only).bytes)
+            let head = if s.state is .Some(p) { "${p.title()} · $all in ${count_text(rows.len())} ${if rows.len() == 1 { "thread" } else { "threads" }}" } else { "No thread · $all" }
+            let safe = if only is .Some(level) { " · ${std.text.lower(level.title())}" } else if s.totals.safe.count == 0 { "" } else { " · ${size_text(s.totals.safe.bytes)} safe to delete" }
+            out.push("\n$head$safe\n")
+            put_rows(mut out, rows, limit)
+        }
+    }
+    out.push("\nLeech deletes nothing here.${if detail { "" } else { " `--find TEXT` shows the folders of a thread and the commands." }}${if r.online { "" } else { " `--online` also asks GitHub for the pull requests." }}")
+    out
+}
+
+/// The worktrees of each level, with what removes them or why they stay.
+priv fn put_trees(mut out: str, trees: Vec<Tree>, limit: u64) {
+    for level in LEVELS {
+        let rows: Vec<str> = []
+        let total = Total {}
+        for t in trees {
+            if t.verdict.level != level { continue }
+            total.count += 1
+            total.bytes += t.bytes
+            rows.push("${row(t.bytes, [(age_text(t.days), 14)])} ${t.path}\n           ${if t.branch == "" { "Detached HEAD" } else { t.branch.clone() }}: ${t.verdict.command ?? t.verdict.reason}\n")
+        }
+        section(mut out, level, total, rows, limit)
+    }
 }

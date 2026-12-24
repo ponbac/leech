@@ -866,6 +866,167 @@ test "a worktree is safe only when its commit is merged and no file gets lost" {
     for (v, level) in cases { assert v.level == level && v.command is .None }
 }
 
+test "the worktree of a finished thread is safe when a branch has its commits" {
+    let d = side(0, 0)
+    let done = Review { branch: "side", kept_by: ["side"], thread_state: .Some(.Settled), local: .Ignored, remote: .Nowhere, home: "/x/main/.git", ignored: ["node_modules"] }
+    let safe = judge(d, done)
+    assert safe.command == Option.Some("git -C '/x/main/.git' worktree remove -- '/x/side'")
+    assert safe.reason == "Its thread is settled, and the branch side keeps the commits"
+    for state in [Phase.Archived, Phase.Deleted] { assert judge(d, Review { thread_state: .Some(state), ..done.clone() }).level == .Safe }
+    let merged = Pull { state: .Merged, number: 12 }
+    let cases: Vec<(Verdict, Level)> = [
+        // A detached head whose commit is on no branch.
+        (judge(d, Review { branch: "", kept_by: [], ..done.clone() }), .Keep)
+        (judge(d, Review { thread_state: .None, ..done.clone() }), .Keep)
+        (judge(d, Review { thread_state: .Some(.Open), ..done.clone() }), .Keep)
+        (judge(d, Review { thread_state: .Some(.Open), pull: merged, ..done.clone() }), .Review)
+        (judge(d, Review { thread_state: .Some(.Snoozed), pull: merged, ..done.clone() }), .Review)
+        (judge(d, Review { thread_state: .Some(.Running), pull: merged, ..done.clone() }), .Keep)
+        (judge(d, Review { local: .Changed, ..done.clone() }), .Keep)
+        (judge(d, Review { ignored: [".env"], ..done.clone() }), .Review)
+        (judge(d, Review { pull: Pull { state: .Open, number: 13 }, ..done.clone() }), .Keep)
+        (judge(d, Review { thread_state: .None, threads_unknown: true, pull: merged, ..done.clone() }), .Review)
+        // GitHub did not answer about a commit that it has.
+        (judge(d, Review { remote: .Upstream, pull: Pull { state: .Unavailable }, ..done.clone() }), .Review)
+        (judge(side(0, 172000), done), .Review)
+    ]
+    for (v, level) in cases { assert v.level == level && v.command is .None }
+}
+
+test "the most active thread decides about a shared worktree" {
+    let threads: Vec<Thread> = [
+        thread("a", .Settled, ["/x/side"], [OpenPull { number: 7, branch: "side" }])
+        thread("b", .Open, ["/x/side", "/x/b"], [])
+        thread("c", .Deleted, ["/x/side"], [OpenPull { number: 8, branch: "other" }])
+        thread("d", .Running, ["/x/deep/app"], [])
+    ]
+    let r = Review { branch: "side", kept_by: ["side"] }
+    r.ask_threads(.Ok { value: threads.clone() }, "/x/side")
+    assert r.thread_state == Option.Some(Phase.Open) && r.pull.state == .Open && r.pull.number == 7
+    // GitHub knows better than T3 whether the pull request is still open.
+    for (known, state) in [(PullState.Merged, PullState.Merged), (.Closed, .Closed), (.Unavailable, .Open), (.Elsewhere, .Open), (.Missing, .Open)] {
+        let asked = Review { branch: "side", kept_by: ["side"], pull: Pull { state: known, number: 7 } }
+        asked.ask_threads(.Ok { value: threads.clone() }, "/x/side")
+        assert asked.pull.state == state
+    }
+    // A detached head counts for every branch that has its commit.
+    let loose = Review { kept_by: ["main", "side"] }
+    loose.ask_threads(.Ok { value: threads.clone() }, "/x/side")
+    assert loose.pull.state == .Open
+    // A thread can work in a part of a worktree, or in a folder that holds one.
+    for (path, state) in [("/x/deep", Option.Some(Phase.Running)), ("/x/b/inner", .Some(.Open)), ("/x/side2", .None)] {
+        let near = Review {}
+        near.ask_threads(.Ok { value: threads.clone() }, path)
+        assert near.thread_state == state && near.pull.state == .Unchecked
+    }
+}
+
+priv fn thread(id: str, state: Phase, folders: Vec<str>, pulls: Vec<OpenPull>) -> Thread { Thread { owner: Owner { id: id.clone(), title: "", project: "", state }, folders: folders.clone(), roots: [], pulls: pulls.clone() } }
+
+test "a path is found in a scan of a whole Mac" {
+    let d = Disk.new("/System/Volumes/Data", 0)
+    d.merge(one(0, 1, 5_000_000))
+    let name = d.name(1)
+    assert d.find("/$name") == Option.Some(1) && d.find("/System/Volumes/Data/$name") == Option.Some(1) && d.find("/") == Option.Some(0)
+    assert d.find("/$name/none").is_none()
+}
+
+test "threads come from the database of T3 with the folders of their subagents" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leecht3")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.path.resolve(dir.path())?
+        for name in ["repo", "own", "own/part"] { put("$root/$name/a.txt")? }
+        std.sys.Fs.make_dir_all("$root/userdata")?
+        assert run_tool("git", ["init", "-q", "-b", "main", "$root/repo"]) == ""
+        assert run_tool("git", ["-C", "$root/repo", "-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base"]) == ""
+        for (name, how) in [("one", ["-qb", "one"]), ("two", ["-qb", "two"]), ("loose", ["-q", "--detach"]), ("nobody", ["-qb", "nobody"]), ("own/inner", ["-qb", "inner"]), ("home", ["-qb", "home"])] {
+            assert run_tool("git", ["-C", "$root/repo", "worktree", "add", how[0].clone(), how[1].clone(), "$root/$name"]) == ""
+        }
+        // A commit that only the detached worktree has.
+        assert run_tool("git", ["-C", "$root/loose", "-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "only here"]) == ""
+        let file = "$root/userdata/statev2.sqlite"
+        assert run_tool("sqlite3", [file.clone(), T3_TABLES.clone()]) == ""
+        assert add_thread(file, "done", "done", "$root/one", "{\"settledOverride\":\"settled\",\"pullRequests\":[{\"number\":5,\"snapshot\":{\"state\":\"open\",\"headBranch\":\"two\"}}]}") == ""
+        assert add_thread(file, "helper", "done", "$root/two", "{}") == "" && add_thread(file, "helper2", "done", "$root/loose", "{}") == ""
+        assert add_thread(file, "scratch", "scratch", "$root/own", "{\"snoozedUntil\":\"2020-01-01T00:00:00.000Z\"}") == "" && add_thread(file, "helper3", "scratch", "$root/own/part", "{}") == ""
+        // Both work in the folder of a project that is a worktree, and only one goes on.
+        for (id, more) in [("direct", ""), ("over", ",\"settledOverride\":\"settled\"")] { assert add_thread(file, id, id, "", "{\"worktreePath\":null$more}") == "" }
+        assert add_thread(file, "project", "project", "$root/repo", "{}") == "" && add_thread(file, "busy", "busy", "$root/gone", "{}") == ""
+        assert run_tool("sqlite3", [file.clone(), "insert into orchestration_v2_projection_runs values ('busy', null), ('done', '2020-01-01'); insert into projection_projects values ('p', 'App', '$root/repo'), ('q', 'Home', '$root/home'); update orchestration_v2_projection_threads set project_id = 'q' where thread_id in ('direct', 'over')"]) == ""
+
+        let .Ok { value: threads } = read_threads(root) else { assert false; return }
+        let d = read_disk(root)
+        let r = thread_report(d, false, threads)
+        // The main checkout is for all threads of its project.
+        assert r.threads.len() == 4
+        for u in r.threads {
+            let .Some(o) = u.thread else { assert u.worktrees.len() == 1 && u.worktrees[0].path == "$root/nobody"; continue }
+            if o.id == "scratch" {
+                // The folder counts without the worktree and the folder of a subagent in it.
+                assert o.state == .Open && u.folders.len() == 2 && u.worktrees.len() == 1 && u.worktrees[0].path == "$root/own/inner"
+                let .Some(own) = d.find("$root/own") else { assert false; continue }
+                assert u.bytes == d.bytes(own) && u.bytes == u.folders[0].bytes + u.folders[1].bytes + u.worktrees[0].bytes
+                continue
+            }
+            if o.id == "direct" { assert u.folders.is_empty() && u.worktrees.len() == 1 && u.worktrees[0].path == "$root/home"; continue }
+            assert o.id == "done" && o.title == "Title of done" && o.project == "App" && o.state == .Settled && u.worktrees.len() == 3
+            for t in u.worktrees {
+                // Nothing is a day old here, so the best that a worktree can get is review.
+                if t.path == "$root/one" { assert t.verdict.level == .Review && t.verdict.reason.starts_with("Its thread is settled") }
+                if t.path == "$root/two" { assert t.verdict.reason == "Open PR #5" }
+                if t.path == "$root/loose" { assert t.verdict.level == .Keep }
+            }
+        }
+        // Each state counts on its own, and everything once.
+        assert r.states.len() == 3 && r.states[1].threads == 2 && r.states[0].state == Option.Some(Phase.Settled) && r.states[0].threads == 1
+        let sum: u64 = 0
+        for s in r.states { sum += s.totals.sum(.None).bytes }
+        assert sum == r.totals.sum(.None).bytes
+        // Another version of T3 is no reason to call anything safe.
+        assert run_tool("sqlite3", [file.clone(), "alter table orchestration_v2_projection_threads rename column deleted_at to gone_at"]) == ""
+        assert read_threads(root) is .Err { .. }
+        for t in tree_report(read_disk(root), false, read_threads(root)).worktrees { assert t.verdict.level != .Safe && t.threads.is_empty() }
+        assert read_threads("$root/repo") is .Ok { value } && value.is_empty()
+    }
+}
+
+/// A settled thread with worktrees of these levels and sizes in megabytes, and a folder of its own.
+priv fn use_of(trees: Vec<(Level, u64)>, own: u64) -> ThreadUse {
+    let u = ThreadUse { thread: .Some(Owner { id: "a", title: "Title", project: "App", state: .Settled }) }
+    for (level, megabytes) in trees {
+        u.totals.add(level, megabytes * 1_000_000)
+        u.worktrees.push(Tree { path: "/x/$megabytes", branch: "b", bytes: megabytes * 1_000_000, days: 3, verdict: Verdict { level, reason: "" }, local: .Clean, pushed: false, pull_request: Pull {}, threads: [] })
+    }
+    if own > 0 { u.totals.add(.Keep, own * 1_000_000); u.folders.push(Large { path: "/x/own", bytes: own * 1_000_000, days: 3 }) }
+    u.bytes = u.totals.sum(.None).bytes
+    u
+}
+
+test "headings and rows of the threads agree with the level that is shown" {
+    let uses: Vec<ThreadUse> = [use_of([(.Safe, 3), (.Keep, 2)], 50), use_of([(.Safe, 20)], 0), use_of([(.Review, 7)], 0)]
+    let r = ThreadReport { schema: SCHEMA, root: "/x", online: false, totals: Totals {}, states: state_uses(uses), threads: uses.clone() }
+    let all = r.text(0, false, .None)
+    assert all.contains("\nSettled · 82 MB in 3 threads · 23 MB safe to delete\n    55 MB  3 folders      3 MB safe     App · Title\n")
+    // The thread's own folder has a heading of its own.
+    let detail = r.text(0, true, .None)
+    assert detail.contains("\nKeep · 2 MB in 1\n") && detail.contains("\nKeep · its own folder")
+    r.retain(.Safe)
+    let safe = r.text(0, false, .Some(.Safe))
+    assert safe.contains("\nSettled · 23 MB in 2 threads · safe to delete\n    20 MB  1 worktree ") && safe.contains("\n     3 MB  1 worktree ")
+}
+
+priv fn add_thread(file: str, id: str, top: str, folder: str, more: str) -> str needs { std.sys.Process } {
+    run_tool("sqlite3", [file.clone(), "insert into orchestration_v2_projection_threads values ('$id', 'Title\nof $id', 'p', null, null, json_patch('{\"lineage\":{\"rootThreadId\":\"$top\"},\"worktreePath\":\"$folder\"}', '$more'))"])
+}
+
+/// The part of T3's tables that Leech reads.
+priv const T3_TABLES: str = """
+create table orchestration_v2_projection_threads (thread_id text, title text, project_id text, archived_at text, deleted_at text, payload_json text);
+create table orchestration_v2_projection_runs (thread_id text, completed_at text);
+create table projection_projects (project_id text, title text, workspace_root text);
+"""
+
 test "the report on worktrees reads ignored names as they are" {
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("leechtrees")?
@@ -879,18 +1040,18 @@ test "the report on worktrees reads ignored names as they are" {
         assert run_tool("git", ["-C", "$root/main", "update-ref", "refs/remotes/origin/main", "HEAD"]) == ""
         assert run_tool("git", ["-C", "$root/main", "worktree", "add", "-qb", "side", "$root/side"]) == ""
         put("$root/side/å b/node_modules/a.js")?
-        let r = tree_report(read_disk(root), false)
+        let r = tree_report(read_disk(root), false, .Ok { value: [] })
         assert r.worktrees.len() == 1 && r.totals.review.count == 1
         let t: view Tree = r.worktrees[0]
         assert t.local == .Ignored && t.pushed && t.verdict.reason == "Clean and pushed. PR not checked"
         put("$root/side/å b/ö.secret")?
-        assert tree_report(read_disk(root), false).worktrees[0].verdict.reason.ends_with(": å b/ö.secret")
+        assert tree_report(read_disk(root), false, .Ok { value: [] }).worktrees[0].verdict.reason.ends_with(": å b/ö.secret")
         for flag in ["assume-unchanged", "skip-worktree"] {
             assert run_tool("git", ["-C", "$root/side", "update-index", "--$flag", ".gitignore"]) == ""
-            assert tree_report(read_disk(root), false).worktrees[0].verdict.level == .Keep
+            assert tree_report(read_disk(root), false, .Ok { value: [] }).worktrees[0].verdict.level == .Keep
             assert run_tool("git", ["-C", "$root/side", "update-index", "--no-$flag", ".gitignore"]) == ""
         }
-        assert tree_report(read_disk(root), false).worktrees[0].verdict.level == .Review
+        assert tree_report(read_disk(root), false, .Ok { value: [] }).worktrees[0].verdict.level == .Review
     }
 }
 

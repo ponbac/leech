@@ -1,0 +1,127 @@
+/// The threads of T3 Code, and the folders that each thread and its subagents work in.
+namespace leech
+
+/// In the order of how much a thread still needs its folders.
+@derive(Copy, Eq, Ord, std.Json) pub enum Phase { @std.Json(rename_all: "lowercase") Deleted, Archived, Settled, Snoozed, Open, Running }
+
+/// Nobody will go on with the thread.
+fn Phase.finished(p: Phase) -> bool { p < Phase.Snoozed }
+
+pub fn Phase.title(p: Phase) -> str {
+    match p { .Deleted => "Deleted", .Archived => "Archived", .Settled => "Settled", .Snoozed => "Snoozed", .Open => "Open", .Running => "Running" }
+}
+
+@derive(std.Json) pub struct Owner { id: str, title: str, project: str, state: Phase }
+
+/// A thread at the top level.
+@derive(std.Json) pub struct Thread {
+    @std.Json(flatten: true) owner: Owner
+    /// Where it and its subagents work, and the folders of whole projects among these. All threads of
+    /// a project share the latter.
+    folders: Vec<str>
+    roots: Vec<str>
+    /// Their open pull requests, as T3 last saw them.
+    pulls: Vec<OpenPull>
+}
+
+@derive(std.Json) pub struct OpenPull { number: u64, branch: str }
+
+/// Reads T3's own database, because no command of T3 says which folder a thread uses. The format
+/// is private to T3, so another version can make this fail. It then says so and guesses nothing.
+/// Without T3 there are no threads.
+fn read_threads(home: str) -> Result<Vec<Thread>, str> needs { std.sys.Process, std.sys.Fs } {
+    let file = "$home/userdata/statev2.sqlite"
+    if !(std.sys.Fs.exists(file) ?? true) { return .Ok { value: [] } }
+    let .Some(text) = ask("sqlite3", ["-batch", "-init", "/dev/null", "-readonly", "-cmd", ".timeout 2000", file, THREADS.clone()]) else {
+        return .Err { error: "Cannot read the threads of T3 Code. That needs sqlite3, and a version of T3 Code that Leech knows" }
+    }
+    let list = try { std.json.decode<Vec<Thread>>(text)? } catch { std.json.Bad { .. } => return .Err { error: "Cannot read the threads of this version of T3 Code" } }
+    for t in mut list {
+        t.owner.title = one_line(t.owner.title)
+        t.owner.project = one_line(t.owner.project)
+        t.folders = real_folders(t.folders)
+        t.roots = real_folders(t.roots)
+    }
+    .Ok { value: move list }
+}
+
+/// The scan names a folder by its real path. One that is gone takes no space.
+priv fn real_folders(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for p in paths {
+        let real = try { std.path.resolve(p)? } catch { std.sys.IoError { .. } => continue }
+        if !out.contains(real) { out.push(real) }
+    }
+    out
+}
+
+/// The folder that T3 keeps its worktrees and its data in.
+fn t3_home() -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("T3CODE_HOME") ?? ""
+    if set == "" { "${home_folder()}/.t3" } else { set }
+}
+
+/// A title without line breaks, and without what a terminal takes for a command.
+fn one_line(text: str) -> str {
+    let plain: Vec<u8> = []
+    for i in 0..text.len() { plain.push(if text.byte(i) < 0x20 || text.byte(i) == 0x7f { ' ' } else { text.byte(i) }) }
+    std.text.join(std.text.from_utf8_lossy(plain.view_of()).split_whitespace(), " ")
+}
+
+/// The threads that work in the folder at `path`, in a part of it or in a folder around it.
+fn users(threads: Vec<Thread>, path: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..threads.len() { if threads[i].uses(path) { out.push(i) } }
+    out
+}
+
+/// A project can be a worktree itself. It then belongs to the threads that go on in it, but a
+/// finished one says nothing about the project, and neither says anything about other worktrees.
+priv fn Thread.uses(t: Thread, path: str) -> bool {
+    for f in t.folders { if within(path, f) || within(f, path) { return true } }
+    if !t.owner.state.finished() { for f in t.roots { if within(f, path) { return true } } }
+    false
+}
+
+/// Adds what T3 knows about the worktree at `path`, after GitHub was asked. Several threads can use
+/// it, and the most active one counts.
+fn Review.ask_threads(mut r: Review, threads: Result<Vec<Thread>, str>, path: str) {
+    let .Ok { value: list } = threads else { r.threads_unknown = true; return }
+    for i in users(list, path) {
+        let t: view Thread = list[i]
+        if r.thread_state is .Some(p) && p > t.owner.state {} else { r.thread_state = .Some(t.owner.state) }
+        // Only GitHub can say more about the pull request than T3. Nobody asks other hosts, and a
+        // commit that is not pushed yet is on none.
+        if r.pull.state == .Open || r.pull.state == .Merged || r.pull.state == .Closed { continue }
+        for p in t.pulls { if r.kept_by.contains(p.branch) { r.pull = Pull { state: .Open, number: p.number } } }
+    }
+}
+
+/// One JSON list of `Thread`. A run without an end is still going on, or waits for its turn.
+priv const THREADS: str = """
+with t as (
+  select thread_id, coalesce(json_extract(payload_json, '$$.lineage.rootThreadId'), thread_id) top, title, project_id, archived_at, deleted_at, payload_json j
+  from orchestration_v2_projection_threads
+), roots as (
+  select workspace_root from projection_projects where workspace_root is not null
+), folders as (
+  select top, json_group_array(distinct path) filter (where path not in roots) list, json_group_array(distinct path) filter (where path in roots) roots
+  from (select top, coalesce(json_extract(j, '$$.worktreePath'), workspace_root) path from t left join projection_projects using (project_id))
+  where path is not null
+  group by top
+), live as (
+  select distinct top from t join orchestration_v2_projection_runs r using (thread_id) where r.completed_at is null
+), pulls as (
+  select top, json_group_array(json_object('number', json_extract(p.value, '$$.number'), 'branch', json_extract(p.value, '$$.snapshot.headBranch'))) list
+  from t, json_each(j, '$$.pullRequests') p
+  where json_extract(p.value, '$$.snapshot.state') = 'open' and json_extract(p.value, '$$.snapshot.headBranch') is not null
+  group by top
+)
+select json_group_array(json_object(
+  'id', t.thread_id, 'title', t.title, 'project', coalesce(p.title, ''),
+  'state', case when t.top in live then 'running' when t.deleted_at is not null then 'deleted' when t.archived_at is not null then 'archived'
+    when json_extract(j, '$$.settledOverride') = 'settled' then 'settled'
+    when json_extract(j, '$$.snoozedUntil') > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') then 'snoozed' else 'open' end,
+  'folders', json(folders.list), 'roots', json(folders.roots), 'pulls', json(coalesce(pulls.list, '[]'))))
+from folders join t on t.thread_id = folders.top left join pulls on pulls.top = folders.top left join projection_projects p on p.project_id = t.project_id
+"""

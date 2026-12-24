@@ -17,8 +17,9 @@ pub fn main() -> u8 {
         let results: std.sync.Channel<Done> = std.sync.Channel.unbounded()
         defer (move results).release()
         let code: u8 = 0
+        let t3 = t3_home()
         scope {
-            let worker = fork { work_off(jobs, results) }
+            let worker = fork { work_off(jobs, results, t3) }
             code = window(move app, jobs, results)
             jobs.close()
             worker.join_ok()
@@ -131,7 +132,7 @@ priv fn space_at(root: str) -> Space needs { Volume } {
 }
 
 /// Runs the slow desktop tools away from the window's thread.
-fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) needs { std.sys.Process, std.sys.Fs } {
+fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, t3: str) needs { std.sys.Process, std.sys.Fs } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
         match move job {
@@ -140,6 +141,8 @@ fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) needs 
                 let at = usual_path(path)
                 let review = review_tree(at)
                 if online { review.ask_github(at) }
+                // Asked every time, because a thread can go on while the window is open.
+                review.ask_threads(read_threads(t3), at)
                 let _ = results.try_send(.Checked { node, review })
             }
             .Trash { node, path } => {

@@ -14,13 +14,13 @@ fn Remote.has_head(r: Remote) -> bool { r == .Upstream || r == .Branch || r == .
 
 /// `Other` is a pull request that contains the commit but has a different head, which is weaker
 /// evidence.
-@derive(Copy, Eq, std.Json) pub enum PullState { @std.Json(rename_all: "lowercase") Unchecked, Unavailable, Missing, Other, Open, Merged, Closed }
+@derive(Copy, Eq, std.Json) pub enum PullState { @std.Json(rename_all: "lowercase") Unchecked, Unavailable, Elsewhere, Missing, Other, Open, Merged, Closed }
 
 @derive(Copy, std.Json) pub struct Pull { state: PullState = .Unchecked, number: u64 = 0 }
 
 pub fn Pull.text(p: Pull) -> str {
     match p.state {
-        .Unchecked => "PR not checked", .Unavailable => "GitHub did not answer. Check the origin and gh"
+        .Unchecked => "PR not checked", .Unavailable => "GitHub did not answer. Check gh", .Elsewhere => "Its origin is not on GitHub"
         .Missing => "No PR for this commit", .Other => "No exact PR head"
         .Open => "Open PR #${p.number}", .Merged => "Merged PR #${p.number}", .Closed => "Closed PR #${p.number}"
     }
@@ -40,6 +40,13 @@ pub struct Review {
     held: str = ""
     /// The folder that `git worktree` commands run in.
     home: str = ""
+    /// The local branches that have the commit, so that it outlives the worktree. For a worktree on
+    /// a branch only that one.
+    kept_by: Vec<str> = []
+    /// The state of the T3 thread that works here.
+    thread_state: Option<Phase> = .None
+    /// T3 is on this machine, but Leech cannot read its threads.
+    threads_unknown: bool = false
     /// Whether it is on the default branch.
     main: bool = false
     /// Ignored files and folders, below the worktree.
@@ -119,6 +126,9 @@ fn review_tree(path: str) -> Review needs { std.sys.Process, std.sys.Fs } {
     let .Some(head) = git_at(path, ["rev-parse", "--verify", "HEAD"]) else { return r }
     r.head = head
     r.branch = git_at(path, ["branch", "--show-current"]) ?? ""
+    // `git branch --contains` would also name a detached head.
+    let holders = if r.branch != "" { r.branch.clone() } else { git_at(path, ["for-each-ref", "--format=%(refname:lstrip=2)", "--contains", r.head.clone(), "refs/heads/"]) ?? "" }
+    if holders != "" { r.kept_by = holders.split("\n") }
     r.home = git_at(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) ?? ""
     // Without a cached answer from the remote, the usual names are the best guess.
     r.main = if git_at(path, ["rev-parse", "--abbrev-ref", "origin/HEAD"]) is .Some(name) { name == "origin/${r.branch}" } else { r.branch == "main" || r.branch == "master" }
@@ -150,8 +160,8 @@ fn review_tree(path: str) -> Review needs { std.sys.Process, std.sys.Fs } {
 /// Adds what GitHub knows about the commit, with `gh`.
 fn Review.ask_github(mut r: Review, path: str) needs { std.sys.Process } {
     if r.head == "" { return }
+    let .Some(slug) = github_slug(git_at(path, ["remote", "get-url", "origin"]) ?? "") else { r.pull = Pull { state: .Elsewhere }; return }
     r.pull = Pull { state: .Unavailable }
-    let .Some(slug) = github_slug(git_at(path, ["remote", "get-url", "origin"]) ?? "") else { return }
     let query = ".[] | [.head.sha, (if .merged_at then \"merged\" else .state end), .number] | @tsv"
     if github_at(slug, r.head, "pulls", query) is .Some(rows) { r.pull = pull_of(rows, r.head) }
     // A deleted remote branch does not disprove a merge, so its tip only matters without one.
