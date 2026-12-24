@@ -178,7 +178,8 @@ priv fn Disk.add_folder(mut d: Disk, b: Batch, l: Listed) -> bool {
     d.files += l.files.to_u64()
     if l.denied { d.denied += 1 }
     if i != 0 { d.judge(l.id, l.identity) }
-    else if (l.marks & BARE) == BARE { d.nodes[0].role = SYSTEM }
+    // On Windows a list can end early, and what is missing can be the sign of a repository.
+    else if (l.marks & BARE) == BARE || std.os.target_os() == 2 && l.denied { d.nodes[0].role = SYSTEM }
     else if (l.marks & GIT) != 0 && d.nodes[0].role == SYSTEM { d.nodes[0].role = PROJECT }
     let role = d.nodes[i].role
     if (l.marks & LINKED) != 0 && role != INSTALLED { d.trees.push(l.id) }

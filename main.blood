@@ -195,14 +195,14 @@ fn save_file(path: str, text: str) -> bool needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => false }
 }
 
-fn trash_path(path: str) -> str needs { std.sys.Process, std.sys.Fs } {
-    let at = usual_path(path)
+/// `at` is the usual path.
+fn trash_path(at: str) -> str needs { std.sys.Process } {
     // Disk.path uses display names. A replacement character may stand for an invalid UTF-8
     // byte, so the path could name a different file that must not be moved to the trash.
     if !at.starts_with("/") || at == "/" || at.contains("�") { return "Cannot safely move this path to Trash" }
-    if std.os.target_os() == 1 { return run_tool("/usr/bin/trash", [at]) }
+    if std.os.target_os() == 1 { return run_tool("/usr/bin/trash", [at.clone()]) }
     // It names the path twice before it says why.
-    let said = run_tool("gio", ["trash", "--", at]).split(": ")
+    let said = run_tool("gio", ["trash", "--", at.clone()]).split(": ")
     said.pop() ?? ""
 }
 
@@ -278,6 +278,7 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<st
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
             let open = sh.poll_inputs_with(if moving { 1 } else { 60 }, mut into, mut scene, mut app, ui.OutlineText {}, draw, react)
             if !open { break }
+            if std.mem.replace(mut app.copy_path, .None) is .Some(path) { let _ = sh.clipboard_write(usual_path(path)) }
             line.want(app.turns)
             for j in std.mem.replace(mut app.jobs, []) {
                 let r = match j {

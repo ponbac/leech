@@ -82,7 +82,7 @@ priv fn frame_size(len: u64) -> std.bytes.Bytes {
 priv fn send(bytes: [u8]) -> bool needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(bytes)?; true } catch { std.sys.IoError { .. } => false } }
 
 /// A folder on its way to the other machine, with what is in it.
-@derive(bind.Pack) priv struct SentFolder { id: u32, loose: u64, files: u32, newest: u32, marks: u32, denied: bool, identity: Option<FolderId>, kids: Vec<SentKid> }
+@derive(bind.Pack) priv struct SentFolder { id: u32, loose: u64, files: u32, newest: u32, marks: u32, denied: bool, identity: FolderId, kids: Vec<SentKid> }
 @derive(bind.Pack) priv struct SentKid { id: u32, name: Vec<u8>, dir: bool, bytes: u64, newest: u32 }
 
 /// `counted` holds the hard links that were sent before. The space of a file with several names
@@ -97,7 +97,7 @@ fn Batch.packed(b: Batch, mut counted: std.Set<(u64, u64)>) -> Vec<u8> {
             let k = b.kids[i]
             kids.push(SentKid { id: k.id, name: b.names.view_range(k.name_at.to_u64(), k.name_at.to_u64() + k.name_len.to_u64()).to_vec(), dir: k.dir, bytes: if k.dir { 0 } else { k.bytes + (own.get(k.id) ?? 0) }, newest: k.newest })
         }
-        folders.push(SentFolder { id: l.id, loose: l.loose + (own.get(l.id) ?? 0), files: l.files, newest: l.newest, marks: l.marks, denied: l.denied, identity: if l.identity.ino == 0 { .None } else { .Some(l.identity) }, kids })
+        folders.push(SentFolder { id: l.id, loose: l.loose + (own.get(l.id) ?? 0), files: l.files, newest: l.newest, marks: l.marks, denied: l.denied, identity: l.identity, kids })
     }
     let out = std.buf.new<u8>()
     folders.pack(mut out)
@@ -204,7 +204,7 @@ fn Arrived.take(mut a: Arrived, raw: [u8]) -> Option<Batch> {
             if k.id <= f.id || k.name.len() > 0xFFFF || !a.add_bytes(k.bytes) || !a.mark(k.id, if k.dir { SEEN_NAME } else { SEEN_NAME | SEEN_LIST }) { return .None }
             b.add_kid(k.id, k.name.view_of(), k.dir, k.bytes, k.newest)
         }
-        b.listed.push(Listed { id: f.id, loose: f.loose, files: f.files, newest: f.newest, marks: f.marks, denied: f.denied, identity: f.identity ?? FolderId {}, kids_at, kids_end: b.kids.len().to_u32(), links_at: 0 })
+        b.listed.push(Listed { id: f.id, loose: f.loose, files: f.files, newest: f.newest, marks: f.marks, denied: f.denied, identity: f.identity, kids_at, kids_end: b.kids.len().to_u32(), links_at: 0 })
     }
     .Some(move b)
 }

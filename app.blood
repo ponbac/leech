@@ -628,8 +628,9 @@ pub fn App.act(mut a: App, msg: Msg) {
             let node = a.picked ?? a.focus
             a.armed = false
             if a.disk.part_of(node) is .None { return }
-            if msg is .CopyPath { a.copy_path = .Some(a.disk.path(node)) }
-            else if a.disk.is_dir(node) && !a.disk.is_remote(node) { a.jobs.push(.OpenFolder { path: a.disk.path(node) }) }
+            let path = a.disk.path(node)
+            if msg is .CopyPath { a.copy_path = .Some(if a.disk.is_remote(node) { short_name(path) } else { path }) }
+            else if a.disk.is_dir(node) && !a.disk.is_remote(node) { a.jobs.push(.OpenFolder { path }) }
         }
         .Reveal => {
             let .Some(node) = a.picked else { return }

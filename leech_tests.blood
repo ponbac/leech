@@ -174,7 +174,9 @@ test "skipped mounts and cloud entries protect ancestor caches without counting 
         d.merge(one(0, 1, 100))
         d.finish()
         assert d.denied == 0 && d.bytes(1) == 17
-        assert d.items.len() == 1 && d.stuck(d.items[0]) != "" && !d.can_trash(1)
+        d.measure(Filters {}, 0)
+        assert d.items.len() == 1 && !d.can_trash(1)
+        assert d.what_next(d.items[0]) == (if skipped == MOUNT { "Another disk is mounted in it" } else { "Some of it is only in the cloud" })
     }
 }
 
@@ -968,8 +970,11 @@ test "checkouts of a package manager do not keep its cache, others keep the fold
     d.merge(named(7, [], BARE))
     d.finish()
     let held: Vec<str> = []
-    for it in d.items { if d.stuck(it) != "" { held.push(d.name(it.node)) } }
+    for it in d.items { if d.stuck(it) is .Some(_) { held.push(d.name(it.node)) } }
     assert d.items.len() == 3 && held == ["app"] && (d.nodes[3].marks & NESTED_GIT) == 0 && (d.nodes[2].marks & NESTED_GIT) != 0
+    // Its own checkouts do not make a cache that could not be read worth keeping.
+    d.nodes[6].marks = d.nodes[6].marks | DENIED
+    for it in d.items { if it.node == 6 { assert judge_item(d, it, d.path(6), .Outside).level == .Review } }
 }
 
 test "a path that a shell could misread gets no command" {

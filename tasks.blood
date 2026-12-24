@@ -42,7 +42,8 @@ fn Task.run(t: Task, t3: str, say: |Option<Did>| -> bool) -> bool needs { std.ta
 }
 
 priv fn Ask.move_away(k: Ask) -> str needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
-    if same_folder(usual_path(k.path), k.identity) { trash_path(k.path) } else { "The folder changed after the scan. Rescan first." }
+    let at = usual_path(k.path)
+    if same_folder(at, k.identity) { trash_path(at) } else { "The folder changed after the scan. Rescan first." }
 }
 
 priv fn Task.check(t: Task, t3: str, out: std.sync.Channel<Did>) needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs } {

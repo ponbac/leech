@@ -838,7 +838,7 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
                 let who = fit(mut v, if name == o.title { "${o.about()}$more" } else { "${o.state.title()} thread$more: ${o.title}" }, w - 36.0, ui.Font.sized(12.5, ui.FACE_REGULAR), .Middle)
                 v.text("who", who, font(mut v, 12.5, ui.FACE_REGULAR, 0.9))
             }
-            v.text("back", if it.kind == .Tree { "Review only · no files will move" } else if d.bloat(node) == 0 { "Outside the current filters" } else { it.kind.remedy() }, font(mut v, 12.5, ui.FACE_REGULAR, 0.72))
+            v.text("back", d.what_next(it), font(mut v, 12.5, ui.FACE_REGULAR, 0.72))
         } else { v.text("back", "Leech cannot tell if you need it", font(mut v, 12.5, ui.FACE_REGULAR, 0.72)) }
         v.spacer("gap", .Fill, .Fixed(if a.h < 695.0 { 6.0 } else { 12.0 }))
         if a.note != "" { v.text_box("note", a.note, .Fixed(w - 34.0), .Hug, font(mut v, 12.0, ui.FACE_MEDIUM, 0.9)); v.spacer("ng", .Fill, .Fixed(8.0)) }
@@ -859,6 +859,13 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
             if half { open_thread(mut v, link, .Fixed((w - 42.0) * 0.54), 34.0, plain) }
         }
     }
+}
+
+/// What happens to a picked item, or why nothing does.
+fn Disk.what_next(d: Disk, it: Item) -> str {
+    if it.kind == .Tree { return "Review only · no files will move" }
+    if d.bloat(it.node) == 0 { return "Outside the current filters" }
+    if d.stuck(it) is .Some(v) { v.reason } else { it.kind.remedy() }
 }
 
 priv fn file_list(a: App, mut v: ui.View<Msg>, w: f32) {
