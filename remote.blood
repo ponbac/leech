@@ -88,6 +88,8 @@ fn Batch.packed(b: Batch, mut counted: std.Set<(u64, u64)>) -> Vec<u8> {
 /// What has arrived so far. A `Disk` trusts its batches, so each one from another machine is
 /// checked here first.
 struct Arrived {
+    /// The time on this machine. What the other one says about it counts for nothing.
+    now: u32 = 0
     greeted: bool = false
     /// Whether the machine and then the threads are here, which come before the first folder.
     known: bool = false
@@ -133,6 +135,7 @@ fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
         let m = try { std.json.decode<Machine>(std.text.from_utf8_lossy(data[from..at]))? } catch { std.json.Bad { .. } => return .Bad }
         if !m.root.starts_with("/") || !is_plain(m.root) || !is_plain(m.place) { return .Bad }
         if m.space.free > m.space.total { m.space = Space {} }
+        m.now = a.now
         return .Machine(move m)
     }
     if !a.told {
@@ -249,10 +252,10 @@ priv fn Reader.read(r: Reader, l: Line) -> str needs { std.tasks.Tasks, std.os.L
 }
 
 /// Says why the scan is not complete, or nothing.
-priv fn Reader.follow(r: Reader, l: Line) -> str needs { std.sys.Process } {
+priv fn Reader.follow(r: Reader, l: Line) -> str needs { std.sys.Clock, std.sys.Process } {
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
     let ssh = try { std.sys.spawn_io(agent_on(r.host, r.folder), options)? } catch { std.sys.IoError { .. } => return "ssh did not start" }
-    let arrived = Arrived {}
+    let arrived = Arrived { now: seconds_now() }
     let data = std.bytes.Bytes.new()
     let said = std.bytes.Bytes.new()
     let link = ""

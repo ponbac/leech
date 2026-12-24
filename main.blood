@@ -73,7 +73,7 @@ fn absolute(path: str) -> str needs { std.sys.FsSys } {
 }
 
 /// Unix seconds, to compare with the times of files.
-priv fn seconds_now() -> u32 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u32() }
+fn seconds_now() -> u32 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u32() }
 
 /// Where the files of `root` really are. `/` shows the user's files through links into the data
 /// volume, so everything outside macOS itself is found there, once and under its usual path. Linux

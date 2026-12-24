@@ -1629,10 +1629,11 @@ test "a scan from another machine is complete only when every folder arrived" {
 
 test "another machine says who it is before a scan" {
     for (m, good) in [(machine(), true), (Machine { root: "x", ..machine() }, false), (Machine { root: "/x\ny", ..machine() }, false), (Machine { place: "\u{1b}[2J", ..machine() }, false)] {
-        let a = Arrived { greeted: true }
+        let a = Arrived { greeted: true, now: 7 }
         let at: u64 = 0
         let step = a.next(framed(std.json.encode(m)).view_of(), mut at)
-        assert if step is .Machine(got) { good && got.root == "/x" && got.space.free == 4 } else { !good && step is .Bad }
+        // Its clock can be wrong, and would then say that nothing here changed lately.
+        assert if step is .Machine(got) { good && got.root == "/x" && got.space.free == 4 && got.now == 7 } else { !good && step is .Bad }
     }
 }
 
@@ -1682,7 +1683,7 @@ test "a place is a folder here or on a host" {
     for (text, host, folder) in [("dev-1", "dev-1", "~"), (" me@dev-1:~/.t3 ", "me@dev-1", "~/.t3"), ("dev-1:", "dev-1", "/"), ("~/dev", "", "~/dev"), ("/a  b", "", "/a  b")] {
         assert place_named(text) == Option.Some((host.clone(), folder.clone()))
     }
-    for text in ["", "-oProxyCommand=x", "-o:/x", "a b", "a b:/x", "dev-1:/x\ny", "dev-1/x", "x\ty"] { assert place_named(text) is .None }
+    for text in ["", "x", "-oProxyCommand=x", "-o:/x", "a b", "a b:/x", "dev-1:/x\ny", "dev-1/x", "x\ty"] { assert place_named(text) is .None }
 }
 
 test "the file of the machines keeps what is ticked" {

@@ -41,7 +41,8 @@ fn place_named(text: str) -> Option<(str, str)> {
     if remote_of(word) is .Some(found) { return if found.0.contains(" ") { .None } else { .Some(found) } }
     if word.contains(" ") { return .None }
     for bad in ["/", ":"] { if word.contains(bad) { return .None } }
-    if word == "" || word.starts_with("-") { .None } else { .Some((word.clone(), "~")) }
+    // One letter would be a drive of Windows in the file.
+    if word.len() < 2 || word.starts_with("-") { .None } else { .Some((word.clone(), "~")) }
 }
 
 /// The places for the window. When the user asked for some, those come first and only they are ticked.
