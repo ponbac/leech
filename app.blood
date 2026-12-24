@@ -490,7 +490,7 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.next_tasks()
         }
         .CheckAll => {
-            if a.reading || !a.unchecked.is_empty() || !a.checking.is_empty() { return }
+            if a.reading || a.checks() { return }
             // The largest is the last here, so it is the first to be checked.
             for i in 0..a.disk.items.len() {
                 let it = a.disk.items[a.disk.items.len() - 1 - i]
@@ -628,7 +628,7 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.jobs.push(.Reveal { path: a.disk.path(node) })
         }
         .Rescan => {
-            if a.busy || a.scanning() || !a.checking.is_empty() { return }
+            if a.busy || a.scanning() || a.checks() { return }
             a.reading = true
             a.focus = 0
             a.note = ""

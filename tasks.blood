@@ -72,7 +72,7 @@ fn Did.tidy(move d: Did) -> Option<Did> {
     }
 }
 
-priv fn short_line(text: str) -> str {
+fn short_line(text: str) -> str {
     let line = one_line(text)
     if line.len() <= 300 { line } else { "${std.text.from_utf8_lossy(std.bytes.of_str(line).view_range(0, 300))}…" }
 }
@@ -183,7 +183,10 @@ fn App.worked(mut a: App, i: u64, problem: str) {
 
 /// Sorts the list by what is safe after the last check, and not after each one, so that the rows do not
 /// move all the time.
-priv fn App.checks_done(mut a: App) { if a.order == .Safe && a.checking.is_empty() && a.unchecked.is_empty() { a.sort_results() } }
+priv fn App.checks_done(mut a: App) { if a.order == .Safe && !a.checks() { a.sort_results() } }
+
+/// Whether a worktree still waits for its check. Between two tasks none is on its way.
+fn App.checks(a: App) -> bool { !a.checking.is_empty() || !a.unchecked.is_empty() }
 
 /// Every folder is in the Trash or stays where it is.
 priv fn App.moved(mut a: App) {

@@ -1437,6 +1437,8 @@ test "all worktrees in the list are checked in turns" {
     a.tells(0, .Did(.Checked { node: 1, review: done.clone() }))
     // Not before the machine says that it is done. Its last word would otherwise end the next job.
     assert a.checking.is_empty() && a.jobs.len() == 1
+    a.act(.Rescan)
+    assert !a.reading
     a.tells(0, .Worked(""))
     assert a.checking.len() == 40 - TOGETHER && a.unchecked.is_empty() && a.results == rows
     a.unchecked.push(Ask { node: 1, path: "/x/one" })
