@@ -44,14 +44,15 @@ priv fn plain(field: str) -> str {
     out
 }
 
-/// What a scan of `root` calls the folder at `path`. A scan of a whole Mac is one of its data volume.
-fn name_in(root: str, path: str) -> str {
-    let data = "/System/Volumes/Data"
-    if within(root, data) && !within(path, data) { "$data$path" } else { path.clone() }
-}
+/// A scan of a whole Mac is one of this volume. Everything else names its folders without it.
+priv const DATA: str = "/System/Volumes/Data"
+
+/// What a scan of `root` calls the folder at `path`, and the other way round.
+fn name_in(root: str, path: str) -> str { if within(root, DATA) && !within(path, DATA) { "$DATA$path" } else { path.clone() } }
+fn short_name(path: str) -> str { if path == DATA { "/" } else if within(path, DATA) { path[DATA.len()..path.len()].clone() } else { path.clone() } }
 
 /// Whether `path` is `folder` or below it.
-fn within(path: str, folder: str) -> bool { folder == "/" || path == folder || path.starts_with("$folder/") }
+fn within(path: str, folder: str) -> bool { folder == "/" || path.starts_with(folder) && (path.len() == folder.len() || path.byte(folder.len()) == '/') }
 
 /// The disk that holds `root`, followed by the disks mounted below it. A folder that is visible
 /// twice, through a bind mount, counts only at the mount that shows the most of its volume.

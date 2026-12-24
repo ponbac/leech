@@ -9,7 +9,8 @@ pub fn main() -> u8 {
         let home = home_folder()
         let typed = if args.is_empty() { if std.os.target_os() == 2 { home.clone() } else { "/" } } else { args[0].clone() }
         let (host, found) = if remote_of(typed) is .Some((host, path)) { (host, ask_machine(host, path)) } else { ("", this_machine(typed, home)) }
-        let app = match found { .Ok { value } => app_for(host, value), .Err { error } => { std.sys.Stdio.eprintln("leech: $error"); return 1 } }
+        let t3 = t3_home()
+        let app = match found { .Ok { value } => app_for(host, value, t3), .Err { error } => { std.sys.Stdio.eprintln("leech: $error"); return 1 } }
         if args.len() > 1 && args[1] == "--render" { return leech.shots.run(move app, args.view_of()[2..args.len()]) }
         if args.len() > 1 && args[1] == "--time" { return time_scan(mut app.disk) }
         let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
@@ -17,7 +18,6 @@ pub fn main() -> u8 {
         let results: std.sync.Channel<Done> = std.sync.Channel.unbounded()
         defer (move results).release()
         let code: u8 = 0
-        let t3 = t3_home()
         scope {
             let worker = fork { work_off(jobs, results, t3) }
             code = window(move app, jobs, results)
@@ -53,8 +53,8 @@ fn this_machine(typed: str, home: str) -> Result<Machine, str> needs { std.sys.F
     .Ok { value: Machine { protocol: PROTOCOL, root: real_root(root), place: short_place(root, home), whole, now: seconds_now(), linux: std.os.linux(), space: space_of(root) } }
 }
 
-fn app_for(host: str, m: Machine) -> App {
-    App { place: m.place.clone(), whole: m.whole, disk: Disk.on(host, m.linux, m.root, m.now), space: m.space }
+fn app_for(host: str, m: Machine, t3: str) -> App {
+    App { t3: t3.clone(), place: m.place.clone(), whole: m.whole, disk: Disk.on(host, m.linux, m.root, m.now), space: m.space }
 }
 
 /// The path that the user typed, from the current folder on.
@@ -132,18 +132,21 @@ priv fn space_at(root: str) -> Space needs { Volume } {
 }
 
 /// Runs the slow desktop tools away from the window's thread.
-fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, t3: str) needs { std.sys.Process, std.sys.Fs } {
+fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, t3: str) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
         match move job {
             .Scan => {}
-            .Check { node, path, online } => {
-                let at = usual_path(path)
-                let review = review_tree(at)
-                if online { review.ask_github(at) }
+            .Check { asks } => {
                 // Asked every time, because a thread can go on while the window is open.
-                review.ask_threads(read_threads(t3), at)
-                let _ = results.try_send(.Checked { node, review })
+                let threads = read_threads(t3)
+                let _ = std.tasks.for_n_bounded(asks.len(), CHECKS, |i: u64| -> bool {
+                    let at = usual_path(asks[i].path)
+                    let review = review_tree(at)
+                    if asks[i].online { review.ask_github(at) }
+                    review.ask_threads(threads, at)
+                    results.try_send(.Checked { node: asks[i].node, review }) is .Ok(_)
+                })
             }
             .Trash { node, path } => {
                 let problem = if std.os.target_os() == 2 { "Use File Explorer to review this folder." } else { trash_path(path) }
@@ -228,11 +231,11 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<
 fn session(mut app: App, mut sh: ui.Window, mut scene: ui.Scene<Msg>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> bool needs { ui.WindowHost, std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Process, Folder } {
     let scan = Scan.new()
     defer (move scan).close()
-    let (host, root) = (app.disk.host.clone(), app.disk.root.clone())
+    let (host, root, t3) = (app.disk.host.clone(), app.disk.root.clone(), app.t3.clone())
     let again = false
     app.jobs = []
     scope {
-        let reader = fork { scan.read_from(host, root) }
+        let reader = fork { scan.read_from(host, root, t3) }
         again = turn(mut app, mut sh, mut scene, scan, jobs, results)
         scan.cancel()
         reader.join_ok()

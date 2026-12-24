@@ -41,12 +41,12 @@ priv fn vessel_mark(c: Cell, r: ui.Rect, alpha: f32, hot: bool, picked: bool, ti
 }
 
 /// A sidebar vessel uses the horizontal share as its fill channel.
-priv fn category_mark(b: Bar, k: Kind, w: f32, dim: f32, time: f32) -> ui.PaintRect {
+priv fn category_mark(b: Bar, row: u64, w: f32, dim: f32, time: f32) -> ui.PaintRect {
     ui.PaintRect {
         at: ui.Rect.new(0.0, 0.0, w, 29.0), material: VESSEL, radius: b.contact
         border_w: 1.0 + time - std.f32.floor(time / 8.0) * 8.0
         fill: ui.Color { r: b.share, g: 0.0, b: 0.0, a: dim }
-        border_color: ui.Color { r: 0.0, g: b.stir, b: 1024.0 + k.ix().to_f32(), a: 1.0 }
+        border_color: ui.Color { r: 0.0, g: b.stir, b: 1024.0 + row.to_f32(), a: 1.0 }
     }
 }
 

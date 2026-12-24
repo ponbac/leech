@@ -14,20 +14,26 @@ priv const EBB: f32 = 0.95
 /// While the disk is read, the map is laid out again this often, in seconds.
 priv const REFRESH: f32 = 0.16
 
-pub enum Job { Scan, Check { node: u32, path: str, online: bool }, Trash { node: u32, path: str }, Reveal { path: str } }
+/// How many worktrees one job checks, so that other jobs do not wait for long.
+priv const TOGETHER: u64 = 32
+
+/// A worktree to check, with GitHub too when `online`.
+pub struct Ask { node: u32, path: str, online: bool }
+
+pub enum Job { Scan, Check { asks: Vec<Ask> }, Trash { node: u32, path: str }, Reveal { path: str } }
 pub struct CheckedTree { review: Review, verdict: Verdict }
 
 pub enum Done { Checked { node: u32, review: Review }, Trashed { node: u32, problem: str } }
 
 @derive(Eq) pub enum Msg {
     ToggleFolder(u32), ClearBulk, ReviewBulk, MoveBulk, FileLocation, ReviewList, ThreeD(bool), Replay, Pause, Detail, Large, Trace(u32), Release { x: f32, y: f32 },
-    Trees(bool), CheckTree(bool), Search(str), Size(u64), StirCategory { kind: Kind, x: f32 }, Category(Kind), ResetFilters, Layout(bool), Sort, Page(bool), Locate,
+    Show(Shelf), Choose(u32), CheckTree(bool), CheckAll, StopChecks, Search(str), Size(u64), StirRow { row: u64, x: f32 }, Category(Kind), State(Phase), ResetFilters, Layout(bool), Sort, Page(bool), Locate,
     Hover { x: f32, y: f32 }, Leave, Press { x: f32, y: f32 }, Go(u32), Up, Age(u64), Pick(u32), Drain, Reveal, Rescan }
 
 /// The size of the whole volume and what is free on it, in bytes. Zero when unknown.
 @derive(Copy, std.Json) pub struct Space { total: u64 = 0, free: u64 = 0 }
 
-/// Indexed by Kind so that a row keeps its liquid when the size order changes.
+/// Indexed by Kind or Phase so that a row keeps its liquid when the size order changes.
 @derive(Copy) struct Bar {
     share: f32 = 0.0
     contact: f32 = 0.5
@@ -48,17 +54,30 @@ pub struct App {
     reading: bool = false
     stale: f32 = 0.0
     space: Space = Space {}
+    /// The folder of T3 Code on this machine.
+    t3: str = ""
     w: f32 = 0.0
     h: f32 = 0.0
     /// The folder on the map, its cells, and the cells of the folder the map is coming from.
     focus: u32 = 0
     filters: Filters = Filters {}
     matches_only: bool = false
+    /// Numbers of items, or of threads while the panel lists those.
     results: Vec<u32> = []
     oldest: bool = false
     reviews: std.Map<u32, CheckedTree> = std.Map.new()
-    checking: Option<u32> = .None
+    /// The worktrees that a job checks now, and the ones after them, last first.
+    checking: Vec<u32> = []
+    unchecked: Vec<Ask> = []
+    /// How many worktrees the list has and how many of them were checked, and what the checks found
+    /// safe of the list and of each thread.
+    trees: u64 = 0
+    checked: u64 = 0
+    safe: Sum = Sum {}
+    thread_safe: std.Map<u32, u64> = std.Map.new()
     page: u64 = 0
+    /// The page of the list of threads to go back to.
+    threads_page: u64 = 0
     cells: Vec<Cell> = []
     past: Vec<Cell> = []
     /// Where the inner of the two folders sits on the map of the outer one.
@@ -167,23 +186,33 @@ pub fn App.grew(mut a: App, reading: bool) {
 pub fn App.take(mut a: App, move done: Done) {
     match move done {
         .Checked { node, review } => {
-            a.busy = false
-            a.checking = .None
+            a.checking.retain(|n: u32| -> bool { n != node })
             let ix = a.disk.owner.get(node) ?? NONE
-            if ix == NONE { return }
-            let verdict = judge_tree(a.disk, a.disk.items[ix.to_u64()], a.disk.path(node), review)
-            a.reviews.insert(node, CheckedTree { review: move review, verdict })
+            if ix != NONE {
+                let verdict = judge_tree(a.disk, a.disk.items[ix.to_u64()], a.disk.path(node), review)
+                a.reviews.insert(node, CheckedTree { review: move review, verdict })
+                a.count_safe()
+            }
+            a.check_next()
         }
         .Trashed { node, problem } => {
             if a.bulk.pending > 0 { a.folder_done(node, problem); return }
             a.busy = false
             if problem != "" { a.note = move problem; return }
             let bytes = a.disk.bytes(node)
-            a.disk.remove(node)
+            a.remove(node)
             a.note = "${size_text(bytes)} is in the Trash. Empty it to free the space."
             a.after_trash(bytes)
         }
     }
+}
+
+/// Takes a folder that is in the Trash off the map. What Git said about a worktree around it can be
+/// wrong now.
+fn App.remove(mut a: App, node: u32) {
+    a.disk.remove(node)
+    let at = node
+    while at != 0 { at = a.disk.parent(at); a.reviews.remove(at) }
 }
 
 fn App.after_trash(mut a: App, bytes: u64) {
@@ -204,24 +233,70 @@ fn App.refilter(mut a: App) {
     a.aim()
 }
 
+/// Whether the panel lists threads, not the folders of one.
+fn App.lists_threads(a: App) -> bool { a.filters.shelf == .Threads && a.filters.thread.is_none() }
+
+/// Whether the worktree at `node` is in line for a check.
+fn App.waits(a: App, node: u32) -> bool {
+    for k in a.unchecked { if k.node == node { return true } }
+    a.checking.contains(node)
+}
+
+fn App.count_safe(mut a: App) {
+    a.trees = 0
+    a.checked = 0
+    a.safe = Sum {}
+    a.thread_safe = std.Map.new()
+    for it in a.disk.items {
+        if !it.matched || !a.can_check(it) { continue }
+        a.trees += 1
+        let .Some(c) = a.reviews.get_view(it.node) else { continue }
+        a.checked += 1
+        if c.verdict.level != .Safe { continue }
+        let bytes = a.disk.size_of(it)
+        a.safe.count += 1
+        a.safe.bytes += bytes
+        for w in a.disk.workers_of(it.node) { a.thread_safe.insert(w.to_u32(), (a.thread_safe.get(w.to_u32()) ?? 0) + bytes) }
+    }
+}
+
+/// Starts the next checks when the last ones are done.
+fn App.check_next(mut a: App) {
+    if !a.checking.is_empty() || a.unchecked.is_empty() { return }
+    let asks: Vec<Ask> = []
+    while asks.len() < TOGETHER { asks.push(try { a.unchecked.pop()? } catch { NotFound {} => break }) }
+    for k in asks { a.checking.push(k.node) }
+    a.jobs.push(.Check { asks })
+}
+
 fn App.collect_results(mut a: App) {
     a.results.clear()
     a.page = 0
+    a.count_safe()
+    if a.lists_threads() {
+        for i in 0..a.disk.uses.len() { if a.disk.uses[i].shown { a.results.push(i.to_u32()) } }
+        let (uses, oldest): (view Vec<Use>, bool) = (a.disk.uses, a.oldest)
+        a.results.sort_by { (x: u32, y: u32) -> Ordering => if oldest { uses[x.to_u64()].touched.cmp(uses[y.to_u64()].touched) } else { uses[y.to_u64()].bytes.cmp(uses[x.to_u64()].bytes) } }
+        return
+    }
     for i in 0..a.disk.items.len() {
         let it = a.disk.items[i]
         if it.matched { a.results.push(i.to_u32()) }
     }
-    if a.oldest {
-        let items: view Vec<Item> = a.disk.items
+    // The items are sorted by what is in them, but a row shows a worktree without the ones inside it.
+    if a.oldest || a.filters.shelf != .Cleanup {
+        let (d, oldest): (view Disk, bool) = (a.disk, a.oldest)
         a.results.sort_by { (x: u32, y: u32) -> Ordering =>
-            let by_age = items[x.to_u64()].touched.cmp(items[y.to_u64()].touched)
-            if by_age == .Equal { x.cmp(y) } else { by_age }
+            let (p, q): (view Item, view Item) = (d.items[x.to_u64()], d.items[y.to_u64()])
+            if oldest { p.touched.cmp(q.touched) } else { d.size_of(q).cmp(d.size_of(p)) }
         }
     }
 }
 
 fn App.page_size(a: App) -> u64 {
-    std.num.clamp(std.num.max((a.h - 540.0) / 36.0, 3.0).to_u64(), 3u64, 7u64)
+    // The states of the threads and the button for the checks need room too.
+    let above: f32 = if a.filters.shelf == .Threads { 640.0 } else { 540.0 }
+    std.num.clamp(std.num.max((a.h - above) / 36.0, 3.0).to_u64(), 3u64, 7u64)
 }
 
 /// Moves the map to `node`, a folder inside or around the current one.
@@ -284,7 +359,7 @@ pub fn App.act(mut a: App, msg: Msg) {
                 if a.bulk.review { a.bulk.review = false } else { a.bulk = Bulk {} }
                 return
             }
-            .ToggleFolder(_) | .ReviewBulk | .MoveBulk | .ClearBulk | .Sort | .Page(_) | .Hover { .. } | .Leave | .StirCategory { .. } | .Pause | .Detail => {}
+            .ToggleFolder(_) | .ReviewBulk | .MoveBulk | .ClearBulk | .Sort | .Page(_) | .Hover { .. } | .Leave | .StirRow { .. } | .Pause | .Detail => {}
             _ => a.bulk = Bulk {}
         }
     }
@@ -337,20 +412,38 @@ pub fn App.act(mut a: App, msg: Msg) {
                 a.go(n)
             } else { a.picked = .Some(n) }
         }
-        .Trees(on) => {
-            if a.reading || a.busy || a.filters.trees == on { return }
-            a.filters.trees = on
+        .Show(shelf) => {
+            if a.reading || a.busy || a.filters.shelf == shelf && a.filters.thread.is_none() { return }
+            if a.filters.thread.is_some() && shelf == .Threads { a.all_threads(); return }
+            a.filters.shelf = shelf
+            a.filters.thread = .None
             a.filters.categories = 0
+            a.bars = [Bar {}; 16]
             a.matches_only = a.filters.active()
+            a.filter_changed()
+        }
+        .Choose(thread) => {
+            if a.reading || a.busy || !a.lists_threads() { return }
+            a.filters.thread = .Some(thread)
+            a.threads_page = a.page
             a.filter_changed()
         }
         .CheckTree(online) => {
             let .Some(it) = a.item() else { return }
-            if it.kind != .Tree || a.busy || a.reading || a.disk.is_remote() { return }
-            a.checking = .Some(it.node)
-            a.busy = true
-            a.jobs.push(.Check { node: it.node, path: a.disk.path(it.node), online })
+            if a.reading || !a.can_check(it) || a.waits(it.node) { return }
+            a.unchecked.push(Ask { node: it.node, path: a.disk.path(it.node), online })
+            a.check_next()
         }
+        .CheckAll => {
+            if a.reading || !a.unchecked.is_empty() || !a.checking.is_empty() { return }
+            // The largest is the last here, so it is the first to be checked.
+            for i in 0..a.disk.items.len() {
+                let it = a.disk.items[a.disk.items.len() - 1 - i]
+                if it.matched && a.can_check(it) { a.unchecked.push(Ask { node: it.node, path: a.disk.path(it.node), online: false }) }
+            }
+            a.check_next()
+        }
+        .StopChecks => { a.unchecked.clear() }
         .Search(query) => {
             if a.reading { return }
             a.filters.query = query.clone()
@@ -424,6 +517,7 @@ pub fn App.act(mut a: App, msg: Msg) {
         }
         .Up => {
             if a.picked is .Some(_) { a.picked = .None; a.armed = false; a.note = ""; return }
+            if a.filters.thread.is_some() { if !a.reading && !a.busy { a.all_threads() }; return }
             a.go(a.disk.parent(a.focus))
         }
         .ResetFilters => {
@@ -444,20 +538,15 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.matches_only = a.filters.active()
             a.filter_changed()
         }
-        .StirCategory { kind, x } => {
-            let i = kind.ix()
-            a.bars[i].contact = std.num.clamp(x, 0.0, a.bars[i].share)
-            a.bars[i].stir = 1.0
+        .StirRow { row, x } => {
+            a.bars[row].contact = std.num.clamp(x, 0.0, a.bars[row].share)
+            a.bars[row].stir = 1.0
         }
-        .Category(k) => {
-            if a.filters.trees || a.reading { return }
-            a.bars[k.ix()].stir = 1.0
-            a.filters.categories = a.filters.categories ^ k.bit()
-            a.matches_only = a.filters.active()
-            a.filter_changed()
-        }
+        .Category(k) => { if a.filters.shelf == .Cleanup { a.toggle_row(k.ix()) } }
+        .State(p) => { if a.lists_threads() { a.toggle_row(p.ix()) } }
         .Pick(node) => {
-            if a.reading || a.disk.bloat(node) == 0 { return }
+            // The size of a worktree in another one is part of that one.
+            if a.reading || a.disk.bloat(node) == 0 && (a.filters.shelf == .Cleanup || a.disk.item_at(node).is_none()) { return }
             a.armed = false
             // Keep the map and result page in place when inspecting a row.
             a.picked = .Some(node)
@@ -480,7 +569,7 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.jobs.push(.Reveal { path: a.disk.path(node) })
         }
         .Rescan => {
-            if a.busy { return }
+            if a.busy || !a.checking.is_empty() { return }
             a.busy = true
             a.reading = true
             a.flow = Flow { enabled: a.flow.enabled, open: a.flow.open, detail: a.flow.detail, turn: a.flow.turn }
@@ -493,6 +582,7 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.hover = .None
             a.mouse = .None
             a.reviews = std.Map.new()
+            a.unchecked.clear()
             a.results.clear()
             a.page = 0
             a.matches_only = false
@@ -507,9 +597,28 @@ pub fn App.act(mut a: App, msg: Msg) {
     }
 }
 
+fn App.toggle_row(mut a: App, row: u64) {
+    if a.reading { return }
+    a.bars[row].stir = 1.0
+    a.filters.categories = a.filters.categories ^ row_bit(row)
+    a.matches_only = a.filters.active()
+    a.filter_changed()
+}
+
+/// Back from the folders of one thread, to the page of the list that it was on.
+fn App.all_threads(mut a: App) {
+    a.filters.thread = .None
+    a.filter_changed()
+    a.page = std.num.min(a.threads_page, a.results.len().saturating_sub(1) / a.page_size())
+}
+
+/// Whether Git can say something about it. The folder that T3 made for a thread is no worktree, and
+/// another machine is only for looking.
+fn App.can_check(a: App, it: Item) -> bool { it.kind == .Tree && a.disk.is_linked(it.node) && !a.disk.is_remote() }
+
 /// Use the same denominator for all rows, even during a partial scan.
 fn App.advance_bars(mut a: App, dt: f32) -> bool {
-    if !a.flow.enabled || a.filters.trees { return false }
+    if !a.flow.enabled || a.filters.shelf == .Worktrees { return false }
     let most: u64 = 1
     for sum in a.disk.sums { most = std.num.max(most, sum.bytes) }
     let moving = false
@@ -518,7 +627,7 @@ fn App.advance_bars(mut a: App, dt: f32) -> bool {
     for i in 0..KIND_COUNT {
         let target = (a.disk.sums[i].bytes.to_f64() / most.to_f64()).to_f32()
         let b = a.bars[i]
-        if a.flow.open && a.flow.paused || target == 0.0 && !a.filters.selected(KINDS[i]) {
+        if a.flow.open && a.flow.paused || target == 0.0 && !a.filters.selects(i) {
             b.share = target
             b.stir = 0.0
         } else {
@@ -560,7 +669,7 @@ pub fn App.advance(mut a: App, dt: f32) -> bool {
     if (goal - a.shown).abs() > 5.0e6 {
         a.shown += (goal - a.shown) * (1.0 - std.f64.exp(-dt.to_f64() * 6.0))
         moving = true
-    } else { a.shown = goal }
+    } else if a.shown != goal { a.shown = goal; moving = true }
     let ease = 1.0 - std.f32.exp(-dt * (if a.reading { 7.0 } else { 11.0 }))
     let (w, h) = a.map_size()
     for i in 0..a.cells.len() {

@@ -7,6 +7,13 @@ namespace leech
 /// Nobody will go on with the thread.
 fn Phase.finished(p: Phase) -> bool { p < Phase.Snoozed }
 
+pub const PHASES: [Phase; 6] = [.Deleted, .Archived, .Settled, .Snoozed, .Open, .Running]
+
+pub fn Phase.ix(p: Phase) -> u64 {
+    for i in 0..PHASES.len { if PHASES[i] == p { return i } }
+    0
+}
+
 pub fn Phase.title(p: Phase) -> str {
     match p { .Deleted => "Deleted", .Archived => "Archived", .Settled => "Settled", .Snoozed => "Snoozed", .Open => "Open", .Running => "Running" }
 }
@@ -55,6 +62,22 @@ priv fn real_folders(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
+/// The threads of `home` that work below `root`. A scan is worth it without them, so an error is no
+/// more than none. Their pull requests are only for a check, which reads the threads again.
+fn threads_below(home: str, root: str) -> Vec<Thread> needs { std.sys.Process, std.sys.Fs } {
+    let .Ok { value: list } = read_threads(home) else { return [] }
+    let at = short_name(root)
+    for t in mut list {
+        t.pulls.clear()
+        t.folders.retain(|f: str| -> bool { within(f, at) || within(at, f) })
+        t.roots.retain(|f: str| -> bool { within(f, at) })
+    }
+    list.retain(|t: Thread| -> bool { !t.folders.is_empty() || !t.roots.is_empty() })
+    list
+}
+
+fn Owner.about(o: Owner) -> str { "${o.state.title()}${if o.project == "" { "" } else { "  ·  ${o.project}" }}" }
+
 /// The folder that T3 keeps its worktrees and its data in.
 fn t3_home() -> str needs { std.sys.Env } {
     let set = std.sys.Env.var("T3CODE_HOME") ?? ""
@@ -68,18 +91,19 @@ fn one_line(text: str) -> str {
     std.text.join(std.text.from_utf8_lossy(plain.view_of()).split_whitespace(), " ")
 }
 
-/// The threads that work in the folder at `path`, in a part of it or in a folder around it.
-fn users(threads: Vec<Thread>, path: str) -> Vec<u64> {
+/// The threads that work in the folder at `path` or in a folder around it. A worktree goes as a
+/// whole, so it also belongs to those that work in a part of it.
+fn users(threads: Vec<Thread>, path: str, worktree: bool) -> Vec<u64> {
     let out: Vec<u64> = []
-    for i in 0..threads.len() { if threads[i].uses(path) { out.push(i) } }
+    for i in 0..threads.len() { if threads[i].uses(path, worktree) { out.push(i) } }
     out
 }
 
 /// A project can be a worktree itself. It then belongs to the threads that go on in it, but a
 /// finished one says nothing about the project, and neither says anything about other worktrees.
-priv fn Thread.uses(t: Thread, path: str) -> bool {
-    for f in t.folders { if within(path, f) || within(f, path) { return true } }
-    if !t.owner.state.finished() { for f in t.roots { if within(f, path) { return true } } }
+priv fn Thread.uses(t: Thread, path: str, worktree: bool) -> bool {
+    for f in t.folders { if within(path, f) || worktree && within(f, path) { return true } }
+    if worktree && !t.owner.state.finished() { for f in t.roots { if within(f, path) { return true } } }
     false
 }
 
@@ -87,7 +111,7 @@ priv fn Thread.uses(t: Thread, path: str) -> bool {
 /// it, and the most active one counts.
 fn Review.ask_threads(mut r: Review, threads: Result<Vec<Thread>, str>, path: str) {
     let .Ok { value: list } = threads else { r.threads_unknown = true; return }
-    for i in users(list, path) {
+    for i in users(list, path, true) {
         let t: view Thread = list[i]
         if r.thread_state is .Some(p) && p > t.owner.state {} else { r.thread_state = .Some(t.owner.state) }
         // Only GitHub can say more about the pull request than T3. Nobody asks other hosts, and a
