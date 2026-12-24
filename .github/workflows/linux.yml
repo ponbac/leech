@@ -1,0 +1,68 @@
+name: Linux
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '*.blood'
+      - package.lock
+      - tools/linux.sh
+      - .github/workflows/linux.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [desktop, headless]
+    name: ${{ matrix.flavor }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      FLAG: ${{ matrix.flavor == 'headless' && '--headless' || '' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          set -eu
+          compiler="$RUNNER_TEMP/blood"
+          mkdir "$compiler"
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz -o "$compiler/dist.tgz"
+          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $compiler/dist.tgz" | sha256sum -c -
+          tar xzf "$compiler/dist.tgz" -C "$compiler"
+          echo "$compiler" >> "$GITHUB_PATH"
+          echo "BLOOD_STD_STORE=$compiler/std-store" >> "$GITHUB_ENV"
+      - name: Install the linker
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+      - name: Install the desktop libraries
+        if: matrix.flavor == 'desktop'
+        run: |
+          sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
+      - name: Build
+        run: |
+          blood pkg fetch
+          git diff --exit-code -- package.lock
+          tools/linux.sh build $FLAG
+      - name: Test
+        run: tools/linux.sh test $FLAG
+      - name: Scan this checkout
+        run: ./leech . --time
+      - name: Draw a frame
+        if: matrix.flavor == 'desktop'
+        run: |
+          mkdir -p "$RUNNER_TEMP/demo/node_modules"
+          echo '{}' > "$RUNNER_TEMP/demo/package.json"
+          head -c 40000000 /dev/zero > "$RUNNER_TEMP/demo/node_modules/index.js"
+          ./leech "$RUNNER_TEMP/demo" --render 3 3.02 1 60 > frame.bgra
+          python3 - <<'CHECK'
+          frame = open("frame.bgra", "rb").read()
+          assert len(frame) == 2880 * 1800 * 4, len(frame)
+          # The middle of the only cell is dark red. A cell without its shader is pure red.
+          row = frame[(2880 * 900 + 400) * 4 :][: 1200 * 4]
+          blue, green, red = (sum(row[i::4]) // 1200 for i in range(3))
+          assert 60 < red < 240 and green < 60 and blue < 80, (red, green, blue)
+          CHECK

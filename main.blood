@@ -35,12 +35,17 @@ pub fn main() -> u8 {
 priv fn seconds_now() -> u32 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u32() }
 
 /// Where the files of `root` really are. `/` shows the user's files through links into the data
-/// volume, so everything outside macOS itself is found there, once and under its usual path.
-fn real_root(root: str) -> str { if root == "/" && std.os.target_os() == 1 { "/System/Volumes/Data" } else { root.clone() } }
+/// volume, so everything outside macOS itself is found there, once and under its usual path. Linux
+/// lists its mounts by their real path.
+fn real_root(root: str) -> str needs { std.sys.Fs } {
+    if std.os.linux() { return try { std.path.resolve(root)? } catch { std.sys.IoError { .. } => root.clone() } }
+    if root == "/" && std.os.target_os() == 1 { "/System/Volumes/Data" } else { root.clone() }
+}
 
 /// The path that other tools expect for a path on the data volume.
 fn usual_path(path: str) -> str needs { std.sys.Fs } {
     if std.os.target_os() == 2 { return std.text.replace(path, "/", "\\") }
+    if std.os.target_os() != 1 { return path.clone() }
     let data = "/System/Volumes/Data"
     if !path.starts_with("$data/") { return path.clone() }
     let short = path[data.len()..path.len()].clone()
@@ -53,11 +58,23 @@ pub fn short_place(root: str, home: str) -> str {
 
 extern service Volume {
     @target(os: "windows") fn free_space(@ptr path: [u16], mut avail: u64, mut total: u64, mut free: u64) -> i32 = "GetDiskFreeSpaceExW"
-    @target(os: "macos") fn statfs(path: std.ffi.CStr, @ptr mut out: [u8]) -> i32 = "statfs";
+    @target(os: "linux", os: "macos") fn statfs(path: std.ffi.CStr, @ptr mut out: [u8]) -> i32 = "statfs";
 }
 
-/// Reads block size, blocks and available blocks from `struct statfs` of macOS.
-fn space_of(root: str) -> Space needs { Volume } {
+/// The size of what a scan of `root` reads, and what is free on it for an unprivileged user. On
+/// Linux `/` can span several filesystems.
+fn space_of(root: str) -> Space needs { Volume, std.sys.Fs } {
+    if !std.os.linux() || root != "/" { return space_at(root) }
+    let sum = Space {}
+    for m in one_per_pool(linux_disks(root)) {
+        let one = space_at(m.path)
+        sum.total += one.total
+        sum.free += one.free
+    }
+    sum
+}
+
+priv fn space_at(root: str) -> Space needs { Volume } {
     if std.os.target_os() == 2 {
         let path = win_wide(root)
         let (avail, total, free) = (0u64, 0u64, 0u64)
@@ -69,11 +86,18 @@ fn space_of(root: str) -> Space needs { Volume } {
         try { let path = std.ffi.CStr.from_str(root)?; let out: [u8] = raw.slice_mut(0, 4096); Volume.statfs(path, mut out) == 0 } catch { std.Malformed { .. } => false }
     }
     if !ok { return Space {} }
-    let block = std.bytes.load_u32_le(raw.view_of(), 0).to_u64()
-    Space { total: block * std.bytes.load_u64_le(raw.view_of(), 8), free: block * std.bytes.load_u64_le(raw.view_of(), 24) }
+    let bytes: [u8] = raw.view_of()
+    if std.os.linux() {
+        // Linux x86_64: f_bsize, f_blocks, f_bavail and f_frsize are 64-bit fields.
+        let fragment = std.bytes.load_u64_le(bytes, 72)
+        let block = if fragment != 0 { fragment } else { std.bytes.load_u64_le(bytes, 8) }
+        return Space { total: block * std.bytes.load_u64_le(bytes, 16), free: block * std.bytes.load_u64_le(bytes, 32) }
+    }
+    let block = std.bytes.load_u32_le(bytes, 0).to_u64()
+    Space { total: block * std.bytes.load_u64_le(bytes, 8), free: block * std.bytes.load_u64_le(bytes, 24) }
 }
 
-/// Runs the slow tools of macOS away from the window's thread.
+/// Runs the slow desktop tools away from the window's thread.
 fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) needs { std.sys.Process, std.sys.Fs } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
@@ -84,31 +108,56 @@ fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) needs 
                 let _ = results.try_send(.Checked { node, review })
             }
             .Trash { node, path } => {
-                let problem = if std.os.target_os() == 2 { "Use File Explorer to review this folder." } else { run_tool("/usr/bin/trash", [usual_path(path)]) }
+                let problem = if std.os.target_os() == 2 { "Use File Explorer to review this folder." } else { trash_path(path) }
                 let _ = results.try_send(.Trashed { node, problem })
             }
             .Reveal { path } => {
                 if std.os.target_os() == 2 {
                     let _ = run_tool("C:\\Windows\\explorer.exe", ["/select,", usual_path(path)])
-                } else { let _ = run_tool("/usr/bin/open", ["-R", usual_path(path)]) }
+                } else { reveal_path(path) }
             }
         }
         continue()
     }
 }
 
-/// Runs a macOS tool and returns what went wrong, or nothing.
+fn trash_path(path: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    if std.os.target_os() == 1 { return run_tool("/usr/bin/trash", [usual_path(path)]) }
+    // Disk.path uses display names. A replacement character may stand for an invalid UTF-8
+    // byte, so the path could name a different file that must not be moved to the trash.
+    if path.contains("�") { return "Cannot safely move this path to Trash" }
+    run_tool("gio", ["trash", "--", path.clone()])
+}
+
+fn reveal_path(path: str) needs { std.sys.Process, std.sys.Fs } {
+    if std.os.target_os() == 1 { let _ = run_tool("/usr/bin/open", ["-R", usual_path(path)]); return }
+    // xdg-open cannot select the item. Open only its containing directory, not the item
+    // itself. Keep a trailing slash so a non-directory cannot be opened as a file.
+    let parent = std.path.parent(path) ?? "/"
+    if parent.contains("�") { return }
+    let dir = if parent.ends_with("/") { parent.clone() } else { "$parent/" }
+    // xdg-open can stay until the file manager closes, so it gets a session of its own.
+    let cmd = std.sys.command("setsid")
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    for a in ["-f", "xdg-open", dir] { std.sys.arg(mut cmd, a) }
+    let _ = output(cmd)
+}
+
+/// Runs a desktop tool with an argument vector and returns what went wrong, or nothing.
 fn run_tool(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     try {
         let out = std.sys.Process.run_status(cmd)?
-        if out.status is .Code { code: 0 } { "" } else if out.stderr != "" { out.stderr.trim() } else { "$program failed" }
+        if out.status is .Code { code: 0 } { return "" }
+        let problem = out.stderr.trim()
+        if problem.is_empty() { "$program failed" } else { problem }
     } catch { std.sys.IoError { .. } => "$program did not start" }
 }
 
 /// `leech ROOT --time` prints how long a scan takes, without a window.
-fn time_scan(root: str, now: u32) -> u8 needs { std.tasks.Tasks, std.os.Libc, Folder, std.sys.Stdio } {
+fn time_scan(root: str, now: u32) -> u8 needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder, std.sys.Stdio } {
     let d = Disk.new(root, now)
     let scan = Scan.new()
     defer (move scan).close()
@@ -129,13 +178,13 @@ fn time_scan(root: str, now: u32) -> u8 needs { std.tasks.Tasks, std.os.Libc, Fo
 }
 
 /// Shows the window and keeps reading the disk until the user closes it.
-fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> u8 needs { ui.WindowHost, Skin, std.tasks.Tasks, std.os.Libc, Folder } {
+fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> u8 needs { ui.WindowHost, Skin, std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder } {
     let (w, h) = (1440.0f32, 900.0f32)
     let sh = ui.Window.open(w, h, "Leech", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 900.0, min_h_pt: 640.0 })
     if !sh.is_open() { return 2 }
     defer sh.close()
     load_font(mut sh)
-    let _ = dress(sh)
+    app.liquid = dress(sh)
     app.flow.enabled = dress_flow(sh)
     let scene = ui.Scene.open<Msg>(2048, w, h)
     app.act(.Rescan)
@@ -145,7 +194,7 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<
 }
 
 /// One scan and the time until the next one. True when the user asks for another.
-fn session(mut app: App, mut sh: ui.Window, mut scene: ui.Scene<Msg>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> bool needs { ui.WindowHost, std.tasks.Tasks, std.os.Libc, Folder } {
+fn session(mut app: App, mut sh: ui.Window, mut scene: ui.Scene<Msg>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> bool needs { ui.WindowHost, std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder } {
     let scan = Scan.new()
     defer (move scan).close()
     let root = app.disk.root.clone()
@@ -194,5 +243,5 @@ fn turn(mut app: App, mut sh: ui.Window, mut scene: ui.Scene<Msg>, scan: Scan, j
 pub fn load_font(mut sh: ui.Window) needs { ui.WindowHost } {
     if std.os.target_os() == 2 {
         let _ = sh.font(SERIF, "C:/Windows/Fonts/georgia.ttf", 0)
-    } else { let _ = sh.font(SERIF, SERIF_FILE, 2) }
+    } else if std.os.target_os() == 1 { let _ = sh.font(SERIF, SERIF_FILE, 2) }
 }

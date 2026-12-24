@@ -1,6 +1,6 @@
 # Leech 🩸
 
-A native disk explorer built with [Blood](https://github.com/anomalyco/blood). Leech uses Metal on macOS and Direct3D 12 on Windows.
+A native disk explorer built with [Blood](https://github.com/anomalyco/blood). Leech uses Metal on macOS, Direct3D 12 on Windows and Vulkan on Linux.
 
 ## Install with Homebrew
 
@@ -25,6 +25,16 @@ Use Windows 10 or 11 on x64 with AVX2. Extract the Windows zip from [Releases](h
 
 The Windows preview includes the live flat map, search, filters, worktree inspection and **Show in File Explorer**. It skips reparse points and offline placeholders. The sizes are logical file lengths, so sparse files and hard links can inflate totals. Review files in Explorer. Leech does not delete files on Windows. The 3D view and in-app Trash actions below are Mac features.
 
+## Linux
+
+[Build Leech](#build-for-linux) and run it with a folder, or without one to read the whole machine.
+
+```sh
+leech ~/dev
+```
+
+The window needs Wayland or X11 and a Vulkan driver. A scan enters the local disks and btrfs subvolumes that are mounted below the folder. It skips network shares, snapshots, the kernel's own folders and the layers of running containers, and it never follows links. Sizes are allocated blocks, so a total can exceed the disk on btrfs: compressed files count at their full size and every copy of a shared file counts. **Move to Trash** uses `gio trash`. Folders that belong to the package manager, such as `/usr` and `/var`, are never offered for cleanup as project output. The 3D view below is a Mac feature.
+
 ## Explore your disk
 
 Leech draws the disk as it scans. Larger tiles use more space. Red shows folders worth a closer look, such as build output, package caches and local model downloads. Switch to **3D** to follow a large file through its parent folders. Each layer has its own size scale.
@@ -34,11 +44,11 @@ Leech draws the disk as it scans. Larger tiles use more space. Red shows folders
 ## Find and review folders
 
 - Search by path or category. Combine categories with size and age filters. **Matches only** resizes the map to show the results.
-- Click a folder to inspect it. Use **Reveal** to check it in Finder.
+- Click a folder to inspect it. Use **Reveal** to check it in your file manager.
 - In **Cleanup**, check multiple folders across pages. In 3D, open **Review folders** first. Select **Review** to see the paths and combined size. Use **Back** to edit the selection.
-- Click **This Mac** to clear the file trace and return to the root. Drag the 3D map to turn it.
+- Click **This Mac** or **This computer** to clear the file trace and return to the root. Drag the 3D map to turn it.
 
-**Check each path before you move it.** Leech uses file and folder names to identify cleanup candidates. A match can still contain files you need. The confirmation moves the selected folders to the macOS Trash. Each move can succeed or fail independently. Leech never empties the Trash. The size estimate can differ from the space you recover.
+**Check each path before you move it.** Leech uses file and folder names to identify cleanup candidates. A match can still contain files you need. The confirmation moves the selected folders to the Trash. Each move can succeed or fail independently. Leech never empties the Trash. The size estimate can differ from the space you recover.
 
 ## Git worktrees
 
@@ -46,7 +56,7 @@ Worktrees and individual large files are for inspection only. Run Git checks onl
 
 ## Build for Windows
 
-Use Blood 0.0.20 on Linux or macOS to generate the Windows build files.
+Use Blood 0.0.22 on Linux or macOS to generate the Windows build files.
 
 ```sh
 blood pkg fetch
@@ -57,7 +67,7 @@ Copy the Blood distribution license and notices into that directory as shown in 
 
 ## Build for macOS
 
-Use an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools 16.3 or later and [Blood](https://blood-lang.org). The project pins Blood 0.0.20 and the UI library revision.
+Use an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools 16.3 or later and [Blood](https://blood-lang.org). The project pins Blood 0.0.22 and the UI library revision.
 
 ```sh
 git clone https://github.com/cyriltovena/leech.git
@@ -67,6 +77,22 @@ blood build leech.main --release -o leech
 ./leech "$HOME"
 ```
 
+## Build for Linux
+
+Install [Blood](https://blood-lang.org), Clang and LLD. `tools/linux.sh` finds the pinned Blood version and downloads the graphics library that the window needs. The result is one file.
+
+```sh
+tools/linux.sh build -- --release
+./leech "$HOME"
+```
+
+The window also needs the headers of the desktop libraries:
+
+- Arch: `wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 dbus vulkan-icd-loader`
+- Ubuntu 26.04: `libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libvulkan-dev`
+
+A server needs none of them. `tools/linux.sh build --headless -- --release` leaves the window out, for `./leech PATH --time`.
+
 ## Development
 
 ```sh
@@ -74,6 +100,8 @@ blood test
 blood check
 blood lint
 ```
+
+On Linux, use `tools/linux.sh test` in place of `blood test`.
 
 Run `./leech "$HOME" --time` to print scan statistics without opening a window. The optional `--render` mode writes raw BGRA frames to standard output. Use sample folders for recordings because paths and file names are visible.
 

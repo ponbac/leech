@@ -100,7 +100,7 @@ priv fn put(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write(path, Vec.filled<u8>(FILE, 7))?
 }
 
-priv fn read_disk(root: str) -> Disk needs { std.tasks.Tasks, std.os.Libc, Folder, std.sys.Clock } {
+priv fn read_disk(root: str) -> Disk needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder, std.sys.Clock } {
     let d = Disk.new(root, seconds_now())
     d.nodes[0].role = PROJECT // The test folder is in a hidden folder, which normally holds no projects.
     let scan = Scan.new()
@@ -122,8 +122,12 @@ test "a real folder: totals, nesting, orphans, links, clones and removal" {
         for path in ["app/src/main.ts", "app/node_modules/a/index.js", "app/node_modules/a/node_modules/b/index.js", "gone/node_modules/c/index.js", "photos/target/one.jpg"] { put("$root/$path")? }
         for path in ["app/package.json", "app/node_modules/a/package.json", "gone/node_modules/c/package.json"] { std.sys.Fs.write("$root/$path", [123, 125])? }
         std.sys.Fs.make_dir_all("$root/gone/node_modules/c/node_modules/d")?
-        assert run_tool("/bin/ln", ["$root/photos/target/one.jpg", "$root/photos/linked.jpg"]) == ""
-        assert run_tool("/bin/cp", ["-c", "$root/photos/target/one.jpg", "$root/photos/cloned.jpg"]) == ""
+        assert run_tool("ln", ["$root/photos/target/one.jpg", "$root/photos/linked.jpg"]) == ""
+        if std.os.target_os() == 1 {
+            assert run_tool("/bin/cp", ["-c", "$root/photos/target/one.jpg", "$root/photos/cloned.jpg"]) == ""
+        } else {
+            assert run_tool("ln", ["-s", "$root/photos", "$root/photos/loop"]) == ""
+        }
         let d = read_disk(root)
         assert d.files == 10 && d.denied == 0
         let all = d.bytes(0)
@@ -150,7 +154,7 @@ test "the age filter keeps what nobody used for a while" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = dir.path()
         for path in ["old/package.json", "old/node_modules/a/index.js", "new/package.json", "new/node_modules/a/index.js"] { put("$root/$path")? }
-        assert run_tool("/usr/bin/touch", ["-t", "202401010000", "$root/old/package.json", "$root/old/node_modules/a/index.js"]) == ""
+        assert run_tool("touch", ["-t", "202401010000", "$root/old/package.json", "$root/old/node_modules/a/index.js"]) == ""
         let d = read_disk(root)
         let both = d.bloat(0)
         assert d.items.len() == 2 && both >= 2 * FILE
@@ -310,19 +314,19 @@ test "worktrees and their caches are separate scopes, Git checks are read only" 
         let root = dir.path()
         let main = "$root/main"
         let path = "$root/side project"
-        assert run_tool("/usr/bin/git", ["init", "-q", main.clone()]) == ""
-        assert run_tool("/usr/bin/git", ["-C", main.clone(), "-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "base", "--allow-empty"]) == ""
-        assert run_tool("/usr/bin/git", ["-C", main, "worktree", "add", "-qb", "side", path.clone()]) == ""
+        assert run_tool("git", ["init", "-q", main.clone()]) == ""
+        assert run_tool("git", ["-C", main.clone(), "-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "base", "--allow-empty"]) == ""
+        assert run_tool("git", ["-C", main, "worktree", "add", "-qb", "side", path.clone()]) == ""
         let clean = review_tree(path, false)
         assert clean.branch == "side" && clean.local == "Clean" && clean.pr == "PR not checked"
-        assert run_tool("/usr/bin/git", ["-C", "$root/main", "worktree", "lock", path.clone()]) == ""
+        assert run_tool("git", ["-C", "$root/main", "worktree", "lock", path.clone()]) == ""
         assert review_tree(path, false).verdict == "Keep · locked worktree"
-        assert run_tool("/usr/bin/git", ["-C", "$root/main", "worktree", "unlock", path.clone()]) == ""
-        assert run_tool("/usr/bin/git", ["-C", path.clone(), "remote", "add", "origin", "$root/main"]) == ""
-        assert run_tool("/usr/bin/git", ["-C", path.clone(), "update-ref", "refs/remotes/origin/side", "HEAD"]) == ""
-        assert run_tool("/usr/bin/git", ["-C", path.clone(), "branch", "-u", "origin/side"]) == ""
+        assert run_tool("git", ["-C", "$root/main", "worktree", "unlock", path.clone()]) == ""
+        assert run_tool("git", ["-C", path.clone(), "remote", "add", "origin", "$root/main"]) == ""
+        assert run_tool("git", ["-C", path.clone(), "update-ref", "refs/remotes/origin/side", "HEAD"]) == ""
+        assert run_tool("git", ["-C", path.clone(), "branch", "-u", "origin/side"]) == ""
         assert review_tree(path, false).remote == "On upstream · cached"
-        assert run_tool("/usr/bin/git", ["-C", path.clone(), "-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "ahead", "--allow-empty"]) == ""
+        assert run_tool("git", ["-C", path.clone(), "-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "ahead", "--allow-empty"]) == ""
         let ahead = review_tree(path, false)
         assert ahead.remote == "1 ahead of upstream · cached" && ahead.verdict == "Keep · commits ahead"
         put("$path/package.json")?
@@ -528,13 +532,15 @@ test "This Mac clears the 3D file path at the root and inside a folder" {
     assert a.focus == 0 && a.flow.pinned == 3
     let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
     let sh = ui.Window.headless(.Dark)
+    // Only macOS reserves 88 points for window controls.
+    let root_x: f32 = if std.os.target_os() == 1 { 220.0 } else { 132.0 }
     for focus in [0u32, 1u32] {
         if focus != 0 { a.act(.Go(focus)); a.act(.Trace(3)) }
         a.act(.FileLocation)
         assert a.picked == Option.Some(3u32)
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
-        scene.input_with(mut a, .Down { x: 220.0, y: 25.0 }, draw, test_action)
-        scene.input_with(mut a, .Up { x: 220.0, y: 25.0 }, draw, test_action)
+        scene.input_with(mut a, .Down { x: root_x, y: 25.0 }, draw, test_action)
+        scene.input_with(mut a, .Up { x: root_x, y: 25.0 }, draw, test_action)
         assert a.focus == 0 && a.picked.is_none() && !a.armed
         assert a.flow.open && a.flow.pinned == NONE && a.flow.layers.len() == 1
         a.act(.Size(1))
@@ -640,4 +646,109 @@ test "Windows uses the selected drive, normalizes separators and skips links and
     assert win_time(0x019D_B1DE, 0xD5D7_1680) == 1
     assert classify("packages", ".nuget", "me", 0, 0, false) == Option.Some(Kind.Packages)
     assert classify("go-build", "Local", "AppData", 0, 0, false) == Option.Some(Kind.Go)
+}
+
+/// Lines that omarchy and dev-1 really had.
+priv const BTRFS: str = """
+35 2 0:32 /@ / rw,noatime shared:1 - btrfs /dev/mapper/root rw,ssd,subvolid=256,subvol=/@
+30 35 0:25 / /dev rw,nosuid shared:2 - devtmpfs dev rw
+62 35 0:32 /@tmp /tmp rw,noatime shared:188 - btrfs /dev/mapper/root rw,ssd,subvolid=880,subvol=/@tmp
+167 35 0:32 /@docker /var/lib/docker rw,noatime shared:212 - btrfs /dev/mapper/root rw,ssd,subvolid=882,subvol=/@docker
+256 35 259:7 / /boot rw,relatime shared:224 - vfat /dev/nvme1n1p1 rw,utf8
+269 35 0:64 /@home /home rw,noatime shared:230 - btrfs /dev/mapper/home rw,ssd,subvolid=259,subvol=/@home
+275 269 0:32 /@steamapps /home/me/My\\040Games rw,noatime shared:236 - btrfs /dev/mapper/root rw,ssd,subvolid=905,subvol=/@steamapps
+179 62 0:106 / /tmp/.mount_app ro,nosuid shared:540 - fuse.app app ro,user_id=1000
+200 167 0:96 / /var/lib/docker/overlay2/0a/merged rw,relatime shared:240 - overlay overlay rw,lowerdir=/x
+"""
+
+priv fn mounted(text: str, root: str) -> str { paths(disks_under(mounts_of(text), root)) }
+
+priv fn paths(mounts: Vec<Mount>) -> str {
+    let out = ""
+    for m in mounts { if out != "" { out.push(" ") }; out.push(m.path) }
+    out
+}
+
+test "a scan enters the other disks of the machine and nothing virtual" {
+    assert mounted(BTRFS, "/") == "/ /boot /tmp /home /var/lib/docker /home/me/My Games"
+    assert mounted(BTRFS, "/home/me") == "/home /home/me/My Games"
+    assert mounted(BTRFS, "/home/me/dev") == "/home"
+    assert mounted(BTRFS, "/homework") == "/"
+}
+
+test "a folder that is mounted twice is read once" {
+    let ext = "44 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
+    // The bind mount comes first and shows less than the mount after it.
+    let bind = "50 44 252:2 /work /srv/work rw - xfs /dev/mapper/data rw\n"
+    let data = "51 44 252:2 / /data rw - xfs /dev/mapper/data rw\n"
+    assert mounted("$ext$bind$data", "/") == "/ /data"
+    assert mounted("$ext$bind$data", "/srv") == "/ /srv/work"
+    // A part of the disk that the scan already reads, and one that it does not.
+    assert mounted("${ext}52 44 8:1 /home/me/big /mnt/big rw - ext4 /dev/sda1 rw\n", "/") == "/"
+    assert mounted("${ext}52 44 8:1 /home/me/big /srv/big rw - ext4 /dev/sda1 rw\n", "/srv") == "/ /srv/big"
+    // A mount that shows the folder around the root would lead out of it and back in.
+    assert mounted("${ext}52 44 8:1 / /srv/all rw - ext4 /dev/sda1 rw\n", "/srv") == "/"
+    // The scan does not get to a disk below a mount that it skips, so the other mount counts.
+    let usb = "60 44 0:25 / /run rw - tmpfs run rw\n61 60 252:2 / /run/media/data rw - xfs /dev/mapper/data rw\n"
+    assert mounted("$ext$usb$bind", "/") == "/ /srv/work"
+    // Nor to a disk below the second view of a folder, unless that disk is mounted elsewhere too.
+    let view = "52 44 8:1 /home/me /mnt/view rw - ext4 /dev/sda1 rw\n53 52 252:2 / /mnt/view/data rw - xfs /dev/mapper/data rw\n"
+    assert mounted("$ext$view", "/") == "/"
+    assert mounted("$ext$view$data", "/") == "/ /data"
+    assert mounted("$ext$view", "/mnt/view") == "/mnt/view /mnt/view/data"
+    // The later mount at a path hides the earlier one.
+    let all = mounts_of("${data}60 51 8:9 / /data rw - ext4 /dev/sdb1 rw\n")
+    assert all.len() == 1 && all[0].source == "/dev/sdb1"
+}
+
+test "disks that share their free space count once" {
+    let zfs = "70 35 0:70 / /tank/a rw - zfs tank/a rw\n71 35 0:71 / /tank/b rw - zfs tank/b rw\n"
+    assert paths(one_per_pool(disks_under(mounts_of("$BTRFS\n$zfs"), "/"))) == "/ /boot /tank/a /home"
+}
+
+test "programs of a Linux system are not project output" {
+    if !std.os.linux() { return }
+    assert linux_system("/usr/lib/node_modules") && linux_system("/opt") && !linux_system("/optical") && !linux_system("/home/me/usr")
+    let d = Disk.new("/", 0)
+    d.merge(named(0, [("usr", 1), ("home", 2), ("opt", 5)], 0))
+    d.merge(named(1, [("node_modules", 3)], PACKAGE))
+    d.merge(named(2, [("node_modules", 4)], PACKAGE))
+    d.merge(named(3, [], 0))
+    d.merge(named(4, [], 0))
+    assert d.nodes[3].role != BLOAT && d.nodes[4].role == BLOAT
+    // Not even a checkout below it, as in the layer of a container.
+    d.merge(named(5, [("app", 6)], 0))
+    d.merge(named(6, [("node_modules", 7)], GIT | PACKAGE))
+    d.merge(named(7, [], 0))
+    assert d.nodes[7].role != BLOAT
+    assert Disk.new("/usr/lib", 0).nodes[0].role == INSTALLED
+    // Nor do a tagged cache or a linked worktree there.
+    let layer = Disk.new("/var", 0)
+    layer.merge(named(0, [("cache", 1), ("tree", 2)], 0))
+    layer.merge(named(1, [], CACHE_TAG))
+    layer.merge(named(2, [], GIT | LINKED))
+    assert layer.items.is_empty() && layer.trees.is_empty()
+    // Some systems keep the home folders in /var.
+    assert Disk.new("/var/home/me", 0).nodes[0].role == PROJECT
+    let var = Disk.new("/", 0)
+    var.merge(named(0, [("var", 1)], 0))
+    var.merge(named(1, [("home", 2), ("lib", 3)], 0))
+    var.merge(named(2, [], 0))
+    var.merge(named(3, [], 0))
+    assert var.nodes[2].role == PROJECT && var.nodes[3].role == INSTALLED
+}
+
+test "a checkout in a hidden folder is a project when the scan starts there" {
+    let d = Disk.new("/home/me/.t3/worktrees/app", 0)
+    d.merge(named(0, [("node_modules", 1)], GIT | PACKAGE))
+    d.merge(named(1, [], 0))
+    assert d.nodes[1].role == BLOAT
+}
+
+/// A listed folder with these subfolders and markers.
+priv fn named(id: u32, kids: Vec<(str, u32)>, marks: u16) -> Batch {
+    let b = Batch.new()
+    for (name, kid) in kids { b.add_kid(kid, std.bytes.of_str(name).view_of(), true, 0, 0) }
+    b.listed.push(Listed { id, loose: 0, files: 0, newest: 0, marks, kids_at: 0, kids_end: kids.len().to_u32(), links_at: 0 })
+    b
 }

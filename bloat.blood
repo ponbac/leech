@@ -87,7 +87,7 @@ pub fn classify(name: str, parent: str, grand: str, own: u16, beside: u16, proje
         if (own & VENV) != 0 || name == "__pycache__" || name == ".mypy_cache" || name == ".pytest_cache" || name == ".ruff_cache" || name == ".tox" { return .Some(.Python) }
         if name == ".terraform" { return .Some(.Terraform) }
     }
-    if name == ".Trash" && grand == "Users" { return .Some(.Trash) }
+    if name == ".Trash" && grand == "Users" || name == "Trash" && parent == "share" && grand == ".local" { return .Some(.Trash) }
     if name == "mod" && parent == "pkg" && grand == "go" { return .Some(.Go) }
     if (name == "registry" || name == "git") && parent == ".cargo" { return .Some(.Packages) }
     if name == "caches" && parent == ".gradle" || name == "repository" && parent == ".m2" { return .Some(.Java) }
@@ -101,6 +101,14 @@ pub fn classify(name: str, parent: str, grand: str, own: u16, beside: u16, proje
     }
     if (own & CACHE_TAG) != 0 || name == "Code Cache" || name == "GPUCache" || name == "Cache_Data" || name == "CachedData" || name == "CacheStorage" { return .Some(.Caches) }
     .None
+}
+
+/// Whether `path` is in a part of Linux that belongs to the package manager. A `node_modules` or a
+/// cache there is part of an installed program or of a container.
+fn linux_system(path: str) -> bool {
+    if !std.os.linux() || within(path, "/var/home") { return false }
+    for top in ["/usr", "/opt", "/etc", "/var", "/lib", "/lib32", "/lib64", "/bin", "/sbin", "/boot", "/nix", "/snap", "/run"] { if within(path, top) { return true } }
+    false
 }
 
 /// Whether projects can live in the folder `name`, given the answer for its parent. A git checkout

@@ -1,0 +1,117 @@
+/// The disks of a Linux machine. One tree of folders often spans several of them: another
+/// partition under `/home`, or a btrfs subvolume under `/tmp`.
+namespace leech
+
+/// One line of `/proc/self/mountinfo`.
+pub struct Mount {
+    /// Where it is mounted.
+    path: str
+    device: str
+    /// The option that names a btrfs subvolume, or nothing. The subvolumes of one btrfs share a
+    /// device number, but none of them contains another.
+    subvolume: str
+    /// The folder of the volume that shows up at `path`.
+    folder: str
+    kind: str
+    source: str
+}
+
+/// Filesystems that live on a disk of this machine. The kernel's own folders, network shares and
+/// the layers of running containers would count space that is elsewhere, or count it twice.
+priv const DISKS: Vec<str> = ["ext2", "ext3", "ext4", "xfs", "btrfs", "bcachefs", "f2fs", "zfs", "jfs", "vfat", "exfat", "ntfs", "ntfs3", "fuseblk"]
+
+/// Reads the mounts of this process. A later mount hides an earlier one at the same path.
+pub fn mounts_of(text: str) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    for line in text.split("\n") {
+        let words = line.split(" ")
+        let dash: u64 = 6
+        while dash < words.len() && words[dash] != "-" { dash += 1 }
+        if dash + 3 >= words.len() { continue }
+        let subvolume = ""
+        for option in words[dash + 3].split(",") { if option.starts_with("subvol=") { subvolume = option.clone() } }
+        let m = Mount { path: plain(words[4]), device: words[2].clone(), subvolume, folder: plain(words[3]), kind: words[dash + 1].clone(), source: plain(words[dash + 2]) }
+        out.retain(|other: Mount| -> bool { other.path != m.path })
+        out.push(move m)
+    }
+    out
+}
+
+/// The kernel writes a space, tab, newline or backslash in a path as three octal digits.
+priv fn plain(field: str) -> str {
+    let out = field.clone()
+    for (code, char) in [("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", "\\")] { out = std.text.replace(out, code, char) }
+    out
+}
+
+/// Whether `path` is `folder` or below it.
+fn within(path: str, folder: str) -> bool { folder == "/" || path == folder || path.starts_with("$folder/") }
+
+/// The disk that holds `root`, followed by the disks mounted below it. A folder that is visible
+/// twice, through a bind mount, counts only at the mount that shows the most of its volume.
+pub fn disks_under(all: Vec<Mount>, root: str) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    for m in all {
+        if !within(root, m.path) { continue }
+        if out.is_empty() { out.push(m.clone()) } else if m.path.len() > out[0].path.len() { out[0] = m.clone() }
+    }
+    // What the scan sees of that volume starts at `root`.
+    let seen = out.clone()
+    if !seen.is_empty() {
+        let below = root[(if seen[0].path == "/" { 0 } else { seen[0].path.len() })..root.len()].clone()
+        seen[0].folder = std.path.normalize("${seen[0].folder}/$below")
+    }
+    let below: Vec<Mount> = []
+    for m in all { if m.path != root && within(m.path, root) && DISKS.contains(m.kind) { below.push(m.clone()) } }
+    below.sort_by { (a: Mount, b: Mount) -> Ordering => a.folder.len().cmp(b.folder.len()) }
+    loop {
+        let found = shown_once(seen, below)
+        let .Some(lost) = behind(all, root, found) else { for m in move found { out.push(move m) }; return out }
+        // The same disk can be mounted at another path that the scan does reach.
+        below.retain(|m: Mount| -> bool { m.path != lost })
+        continue()
+    }
+}
+
+/// The mounts of `below` that show something new, after what `seen` shows.
+priv fn shown_once(seen: Vec<Mount>, below: Vec<Mount>) -> Vec<Mount> {
+    let shown = seen.clone()
+    let out: Vec<Mount> = []
+    for m in below {
+        let twice = for s in shown { if s.device == m.device && s.subvolume == m.subvolume && (within(m.folder, s.folder) || within(s.folder, m.folder)) { break true } } else { false }
+        if twice { continue }
+        shown.push(m.clone())
+        out.push(m.clone())
+    }
+    out
+}
+
+/// One of `found` that the scan cannot reach, because the way from `root` leads through a mount
+/// that it does not enter: a USB disk below `/run`, or a disk below a folder that is visible twice.
+priv fn behind(all: Vec<Mount>, root: str, found: Vec<Mount>) -> Option<str> {
+    let enter = std.Set.new<str>()
+    for m in found { let _ = enter.insert(m.path.clone()) }
+    for m in found { for p in all { if p.path != root && within(p.path, root) && within(m.path, p.path) && !enter.contains(p.path) { return .Some(m.path.clone()) } } }
+    .None
+}
+
+/// One of the mounts that share their free space. Datasets of a ZFS pool and subvolumes of a btrfs
+/// each report all of it.
+pub fn one_per_pool(mounts: Vec<Mount>) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    let seen: Vec<str> = []
+    for m in mounts {
+        let pool = if m.kind == "zfs" { m.source.split("/")[0].clone() } else { m.device.clone() }
+        if seen.contains(pool) { continue }
+        seen.push(move pool)
+        out.push(m.clone())
+    }
+    out
+}
+
+/// The disks to read for `root`, as the kernel lists them. Nothing on other systems.
+pub fn linux_disks(root: str) -> Vec<Mount> needs { std.sys.Fs } {
+    if !std.os.linux() { return [] }
+    // Without the list the scan stays on the filesystem that holds `root`.
+    try { disks_under(mounts_of(std.text.from_utf8_lossy(std.sys.Fs.read("/proc/self/mountinfo")?.view_of())), root) } catch { std.sys.IoError { .. } => [] }
+}
