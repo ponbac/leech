@@ -1115,6 +1115,16 @@ test "a chosen thread shows its folders and leads back to the list" {
     assert a.item() is .Some(it) && it.node == 5
 }
 
+test "a folder is in the list by its own size, without the worktrees in it" {
+    let a = with_threads([thread("a", .Settled, ["/x"], [])])
+    a.act(.Show(.Threads))
+    a.act(.Choose(0))
+    let nodes: Vec<u32> = []
+    for ix in a.results { nodes.push(a.disk.items[ix.to_u64()].node) }
+    // `/x` has 10 MB of its own, and 69 MB with everything in it.
+    assert nodes == [1, 2, 0, 3, 5]
+}
+
 test "all worktrees in the list are checked in turns" {
     let a = three_threads()
     a.act(.Show(.Threads))

@@ -283,11 +283,12 @@ fn App.collect_results(mut a: App) {
         let it = a.disk.items[i]
         if it.matched { a.results.push(i.to_u32()) }
     }
-    if a.oldest {
-        let items: view Vec<Item> = a.disk.items
+    // The items are sorted by what is in them, but a row shows a worktree without the ones inside it.
+    if a.oldest || a.filters.shelf != .Cleanup {
+        let (d, oldest): (view Disk, bool) = (a.disk, a.oldest)
         a.results.sort_by { (x: u32, y: u32) -> Ordering =>
-            let by_age = items[x.to_u64()].touched.cmp(items[y.to_u64()].touched)
-            if by_age == .Equal { x.cmp(y) } else { by_age }
+            let (p, q): (view Item, view Item) = (d.items[x.to_u64()], d.items[y.to_u64()])
+            if oldest { p.touched.cmp(q.touched) } else { d.size_of(q).cmp(d.size_of(p)) }
         }
     }
 }
