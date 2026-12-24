@@ -26,15 +26,15 @@ static HRESULT STDMETHODCALLTYPE query(IFileOperationProgressSink *me, REFIID id
 static ULONG STDMETHODCALLTYPE keep(IFileOperationProgressSink *me) { return 1; }
 
 // Methods that only tell something.
-#define IGNORE(name, ...) static HRESULT STDMETHODCALLTYPE name(IFileOperationProgressSink *me __VA_OPT__(,) __VA_ARGS__) { return S_OK; }
-IGNORE(tick)
-IGNORE(finish, HRESULT)
-IGNORE(progress, UINT, UINT)
-IGNORE(pre_name, DWORD, IShellItem *, LPCWSTR)
-IGNORE(post_name, DWORD, IShellItem *, LPCWSTR, HRESULT, IShellItem *)
-IGNORE(pre_place, DWORD, IShellItem *, IShellItem *, LPCWSTR)
-IGNORE(post_place, DWORD, IShellItem *, IShellItem *, LPCWSTR, HRESULT, IShellItem *)
-IGNORE(post_new, DWORD, IShellItem *, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem *)
+#define QUIET(name, ...) static HRESULT STDMETHODCALLTYPE name(IFileOperationProgressSink *me __VA_OPT__(,) __VA_ARGS__) { return S_OK; }
+QUIET(tick)
+QUIET(finish, HRESULT)
+QUIET(progress, UINT, UINT)
+QUIET(pre_name, DWORD, IShellItem *, LPCWSTR)
+QUIET(post_name, DWORD, IShellItem *, LPCWSTR, HRESULT, IShellItem *)
+QUIET(pre_place, DWORD, IShellItem *, IShellItem *, LPCWSTR)
+QUIET(post_place, DWORD, IShellItem *, IShellItem *, LPCWSTR, HRESULT, IShellItem *)
+QUIET(post_new, DWORD, IShellItem *, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem *)
 
 // Without RECYCLE_IF_POSSIBLE the shell deletes for good, and with FOF_NOCONFIRMATION it does not ask.
 // When the bin cannot take a folder, the shell asks a second time.
