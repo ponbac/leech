@@ -36,6 +36,8 @@ pub struct App {
     /// How to name the folder that is read, and whether it is the whole disk.
     place: str
     whole: bool = false
+    /// Whether the machine runs the liquid shaders. Flat boxes take their place when it does not.
+    liquid: bool = false
     disk: Disk
     review: bool = false
     flow: Flow = Flow {}
