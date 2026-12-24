@@ -28,18 +28,12 @@ test "Cargo aliases require known insensitive parent directory metadata" {
     assert classify("TARGET", "app", "", 0, aliases, false) is .None
 }
 
-test "Windows volume usage does not mix logical file lengths with free space" {
+test "the bar of a whole disk shows what is taken on it" {
     let volume = Disk.new("volume", 0)
     volume.parts[0].whole = true
-    let a = App { space: Space { total: 100, free: 75 }, shown: 400.0, ..shown(move volume) }
-    let (used, marked) = tube_widths(a, 800.0, 100.0, true)
-    assert used == 25.0 && marked == 0.0
-    a.reading = true
-    let (reading, red) = tube_widths(a, 800.0, 100.0, true)
-    assert reading == 25.0 && red == 0.0
-    a.disk.parts[0].whole = false
-    let (rest, matching) = tube_widths(a, 800.0, 100.0, true)
-    assert rest == 50.0 && matching == 50.0
+    let a = App { space: Space { total: 100, free: 75 }, shown: 10.0, ..shown(move volume) }
+    // Leech saw only 20 of the 25 that are taken.
+    assert tube_widths(a, 20.0, 100.0) == (15.0f32, 10.0f32)
 }
 
 test "a node_modules that belongs to an installed program is left alone" {
@@ -67,7 +61,7 @@ test "a Rust build needs a regular Cargo manifest or its own cache tag" {
         for name in ["valid", "folder", "link"] { put("$root/$name/target/data")? }
         put("$root/valid/Cargo.toml")?
         std.sys.Fs.make_dir_all("$root/folder/Cargo.toml")?
-        assert run_tool("ln", ["-s", "$root/valid/Cargo.toml", "$root/link/Cargo.toml"]) == ""
+        assert link("$root/valid", "Cargo.toml", "$root/link/Cargo.toml") == ""
         let d = read_disk(root)
         assert d.items.len() == 1 && d.path(d.items[0].node) == "$root/valid/target"
         assert classify("target", "app", "src", CACHE_TAG, CARGO_NON_FILE, true) == Option.Some(Kind.Rust)
@@ -87,15 +81,15 @@ test "only a regular cache tag with the specified header identifies a cache" {
         std.sys.Fs.write("$root/valid/CACHEDIR.TAG", tag)?
         put("$root/invalid/CACHEDIR.TAG")?
         std.sys.Fs.write("$root/short/CACHEDIR.TAG", [83, 105, 103])?
-        assert run_tool("ln", ["-s", "$root/valid/CACHEDIR.TAG", "$root/linked/CACHEDIR.TAG"]) == ""
+        assert link("$root/valid", "CACHEDIR.TAG", "$root/linked/CACHEDIR.TAG") == ""
         std.sys.Fs.make_dir_all("$root/directory/CACHEDIR.TAG")?
         let d = read_disk(root)
         assert d.items.len() == 1 && d.name(d.items[0].node) == "valid"
         let path = "$root/valid/CACHEDIR.TAG"
         let st = std.sys.zero_stat()
         assert std.os.lstat_code(path, mut st) == 0
-        let ino = std.sys.stat_ino(st)
-        assert run_tool("mv", [path.clone(), "$root/old-tag"]) == ""
+        let ino = stat_id(st)
+        std.sys.Fs.rename(path, "$root/old-tag")?
         let exact: Vec<u8> = []
         for i in 0..43u64 { exact.push(tag[i]) }
         std.sys.Fs.write(path, exact)?
@@ -103,7 +97,7 @@ test "only a regular cache tag with the specified header identifies a cache" {
         defer std.os.DirFd.close_quiet(move folder)
         assert !valid_cache_tag(folder, ino)
         assert std.os.lstat_code(path, mut st) == 0
-        assert valid_cache_tag(folder, std.sys.stat_ino(st))
+        assert valid_cache_tag(folder, stat_id(st))
         exact[42] = 0
         std.sys.Fs.write(path, exact)?
         assert read_disk(root).items.is_empty()
@@ -198,6 +192,37 @@ priv fn put(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write(path, Vec.filled<u8>(FILE, 7))?
 }
 
+/// Tests use the tools that come with Windows.
+priv fn win_cmd(args: Vec<str>) -> str needs { std.sys.Process } {
+    let all: Vec<str> = ["/d", "/c"]
+    for a in args { all.push(a.clone()) }
+    run_tool("C:\\Windows\\System32\\cmd.exe", all)
+}
+
+priv fn power(script: str) -> str needs { std.sys.Process } {
+    run_tool("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "$$ErrorActionPreference = 'Stop'; $script"])
+}
+
+priv fn hard_link(target: str, at: str) -> str needs { std.sys.Process } {
+    if std.os.target_os() == 2 { win_cmd(["mklink", "/H", as_shown(at), as_shown(target)]) } else { run_tool("ln", [target.clone(), at.clone()]) }
+}
+
+/// A symlink to `name` in `folder`. On Windows a junction to `folder`, which needs no special right.
+priv fn link(folder: str, name: str, at: str) -> str needs { std.sys.Process } {
+    if std.os.target_os() == 2 { win_cmd(["mklink", "/J", as_shown(at), as_shown(folder)]) } else { run_tool("ln", ["-s", "$folder/$name", at.clone()]) }
+}
+
+priv fn make_old(paths: Vec<str>) -> str needs { std.sys.Process } {
+    if std.os.target_os() != 2 {
+        let args: Vec<str> = ["-t", "202401010000"]
+        for p in paths { args.push(p.clone()) }
+        return run_tool("touch", args)
+    }
+    let script = ""
+    for p in paths { script.push("(Get-Item -LiteralPath '${as_shown(p)}').LastWriteTime = '2024-01-01'; ") }
+    power(script)
+}
+
 priv fn read_disk(root: str) -> Disk needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder, std.sys.Clock } {
     let d = Disk.new(root, seconds_now())
     d.nodes[0].role = PROJECT // The test folder is in a hidden folder, which normally holds no projects.
@@ -214,14 +239,15 @@ test "a real folder: totals, nesting, orphans, links, clones and removal" {
         for path in ["app/src/main.ts", "app/node_modules/a/index.js", "app/node_modules/a/node_modules/b/index.js", "gone/node_modules/c/index.js", "photos/target/one.jpg"] { put("$root/$path")? }
         for path in ["app/package.json", "app/node_modules/a/package.json", "gone/node_modules/c/package.json"] { std.sys.Fs.write("$root/$path", [123, 125])? }
         std.sys.Fs.make_dir_all("$root/gone/node_modules/c/node_modules/d")?
-        assert run_tool("ln", ["$root/photos/target/one.jpg", "$root/photos/linked.jpg"]) == ""
+        assert hard_link("$root/photos/target/one.jpg", "$root/photos/linked.jpg") == ""
         if std.os.target_os() == 1 {
             assert run_tool("/bin/cp", ["-c", "$root/photos/target/one.jpg", "$root/photos/cloned.jpg"]) == ""
         } else {
-            assert run_tool("ln", ["-s", "$root/photos", "$root/photos/loop"]) == ""
+            assert link("$root", "photos", "$root/photos/loop") == ""
         }
         let d = read_disk(root)
-        assert d.files == 10 && d.denied == 0
+        // A junction is no file.
+        assert d.files == (if std.os.target_os() == 2 { 9 } else { 10 }) && d.denied == 0
         let all = d.bytes(0)
         assert all >= 5 * FILE && all < 6 * FILE
         assert d.items.len() == 1
@@ -264,7 +290,7 @@ test "the age filter keeps what nobody used for a while" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = dir.path()
         for path in ["old/package.json", "old/node_modules/a/index.js", "new/package.json", "new/node_modules/a/index.js"] { put("$root/$path")? }
-        assert run_tool("touch", ["-t", "202401010000", "$root/old/package.json", "$root/old/node_modules/a/index.js"]) == ""
+        assert make_old(["$root/old/package.json", "$root/old/node_modules/a/index.js"]) == ""
         let d = read_disk(root)
         let both = d.bloat(0)
         assert d.items.len() == 2 && both >= 2 * FILE
@@ -283,9 +309,12 @@ test "a denied child excludes only its enclosing cache until a complete rescan" 
         put("$root/.next/sub/private/data")?
         put("$root/.nuxt/file")?
         let path = "$root/.next/sub/private"
-        assert run_tool("chmod", ["000", path.clone()]) == ""
+        let windows = std.os.target_os() == 2
+        // An administrator of Windows can read every folder, except one that a program has for itself.
+        let mine = if windows { Folder.open(win_wide(path).view_of(), 0x8000_0000, 0, 0, 3, 0x0200_0000, 0) } else { 0 }
+        if !windows { assert run_tool("chmod", ["000", path.clone()]) == "" }
         let d = read_disk(root)
-        assert run_tool("chmod", ["700", path.clone()]) == ""
+        if windows { assert Folder.close(mine) != 0 } else { assert run_tool("chmod", ["700", path.clone()]) == "" }
         assert d.denied == 1 && d.items.len() == 2
         for it in d.items { assert d.can_trash(it.node) == (d.name(it.node) == ".nuxt") }
         let full = read_disk(root)
@@ -803,14 +832,14 @@ test "Windows root checks use whole folder names regardless of case" {
     }
 }
 
-test "Windows uses the selected drive, normalizes separators and skips links and cloud recalls" {
+test "Windows uses the selected drive, normalizes separators and leaves what is in the cloud" {
     assert windows_root("D:\\Data\\demo\\..\\sample", "C:\\Users\\me") == "D:/Data/sample"
     assert windows_root("build output", "C:\\Projects") == "C:/Projects/build output"
     assert windows_root("D:\\", "C:\\Users\\me") == "D:/"
-    assert win_skip(0x410) && win_skip(0x1000) && win_skip(0x0040_0000) && win_skip(0x0004_0000)
-    assert !win_skip(0x10) && !win_skip(0x80)
-    assert win_time(0x019D_B1DE, 0xD53E_8000) == 0
-    assert win_time(0x019D_B1DE, 0xD5D7_1680) == 1
+    assert win_recall(0x1000) && win_recall(0x0040_0000) && win_recall(0x0004_0000)
+    assert !win_recall(0x410) && !win_recall(0x80)
+    assert win_time(0x019D_B1DE_D53E_8000) == (0u32, 0u32)
+    assert win_time(0x019D_B1DE_D5D7_1681) == (1u32, 100u32)
     assert classify("packages", ".nuget", "me", 0, 0, false) == Option.Some(Kind.Packages)
     assert classify("go-build", "Local", "AppData", 0, 0, false) == Option.Some(Kind.Go)
 }
@@ -1975,6 +2004,7 @@ test "several machines are one disk with a folder for each" {
     // All of a machine has a path too.
     for p in mut a.disk.parts { p.place = "/" }
     assert path_text(a, 1) == as_shown("/") && path_text(a, 5) == "far:/" && path_text(a, 6) == "far:/cache"
+    assert a.disk.shown(2, "shop/src") == as_shown("shop/src") && a.disk.shown(6, "shop/src") == "shop/src"
     a.disk.parts[0].place = "C:/"
     assert path_text(a, 1) == as_shown("C:/") && path_text(a, 3) == as_shown("C:/cache")
 }
@@ -2348,7 +2378,7 @@ test "what another machine says about a folder has one line and names no other f
 }
 
 test "folders go to the Trash one after the other, as long as somebody hears it" {
-    provide { std.sys.Host, Shell, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, Shell, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let t = Task { trash: true, asks: [Ask { node: 1, path: "" }, Ask { node: 2, path: "" }] }
         let heard: Vec<u64> = []
         for most in 0..4u64 {
@@ -2361,8 +2391,8 @@ test "folders go to the Trash one after the other, as long as somebody hears it"
 }
 
 test "only a full path that is certain goes to the Trash" {
-    provide { std.sys.Host } {
-        for path in ["", "/", "x", "./x", "-x", "/x/\u{fffd}"] { assert trash_path(path) == "Cannot safely move this path to Trash" }
+    provide { std.sys.Host, Shell } {
+        for path in ["", "/", "x", "./x", "-x", "/x/\u{fffd}", "C:/", "C:x", "C:/x/\u{fffd}"] { assert trash_path(path) == "Cannot safely move this path to ${trash_name("")}" }
     }
 }
 
@@ -2401,11 +2431,11 @@ test "cleanup checks the scanned directory identity before moving a path" {
         let said: Vec<str> = []
         assert Task { trash: true, asks: [Ask { node: 1, path: path.clone(), identity }] }.run("", |did| { if did is .Some(.Trashed { problem, .. }) { said.push(problem.clone()) }; true })
         assert said == ["The folder changed after the scan. Rescan first."] && (std.sys.Fs.exists(path) ?? false)
-        assert run_tool("mv", [path.clone(), "$root/previous"]) == ""
+        std.sys.Fs.rename(path, "$root/previous")?
         assert !same_folder(path, identity)
-        assert run_tool("ln", ["-s", "$root/previous", path.clone()]) == ""
+        assert link(root, "previous", path) == ""
         assert !same_folder(path, identity)
-        assert run_tool("mv", [path.clone(), "$root/link"]) == ""
+        std.sys.Fs.rename(path, "$root/link")?
         put("$root/.next/new-data")?
         assert !same_folder(path, identity)
     }

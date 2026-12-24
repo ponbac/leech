@@ -104,10 +104,13 @@ pub fn Disk.new(root: str, now: u32) -> Disk { Disk.of(Source { host: "", root: 
 /// Whether it is a folder of this computer, and this one runs Windows.
 fn Source.on_windows(p: Source) -> bool { p.host == "" && std.os.target_os() == 2 }
 
+/// Whether `path` belongs to the system or to installed programs.
+priv fn Source.is_system(p: Source, path: str) -> bool { p.linux && linux_system(path) || p.on_windows() && windows_system(path) }
+
 /// The disk of a folder before anything was read.
 fn Disk.of(move p: Source, now: u32) -> Disk {
     let project = if p.on_windows() { windows_project_root(p.root) } else { !p.root.contains("/.") && !p.root.contains("/Library") }
-    let role = if p.linux && linux_system(p.root) { INSTALLED } else if project { PROJECT } else { SYSTEM }
+    let role = if p.is_system(p.root) { INSTALLED } else if project { PROJECT } else { SYSTEM }
     Disk { parts: [move p], nodes: [Node { dir: true, role }], names: std.bytes.Bytes.new(), now }
 }
 
@@ -147,6 +150,9 @@ fn Disk.part_of(d: Disk, node: u32) -> Option<view Source> {
 /// Whether `node` is not a file or a folder of this machine.
 fn Disk.is_remote(d: Disk, node: u32) -> bool { if d.part_of(node) is .Some(p) { p.host != "" } else { true } }
 
+/// Names of folders at `node`, with the separators of its machine.
+fn Disk.shown(d: Disk, node: u32, names: str) -> str { if d.is_remote(node) { names.clone() } else { as_shown(names) } }
+
 /// The folder that was read, for a disk that no other was joined to.
 fn Disk.root(d: Disk) -> str { d.parts[0].root.clone() }
 
@@ -179,12 +185,13 @@ priv fn Disk.add_folder(mut d: Disk, b: Batch, l: Listed) -> bool {
     d.nodes[i].marks = l.marks | (if l.denied { DENIED } else { 0 }) | (if (l.marks & BARE) == BARE { GIT } else { 0 })
     d.nodes[i].newest = std.num.max(d.nodes[i].newest, l.newest)
     d.files += l.files.to_u64()
-    if l.denied { d.denied += 1 }
     if i != 0 { d.judge(l.id, l.identity) }
     // On Windows a list can end early, and what is missing can be the sign of a repository.
     else if (l.marks & BARE) == BARE || d.parts[0].on_windows() && l.denied { d.nodes[0].role = SYSTEM }
     else if (l.marks & GIT) != 0 && d.nodes[0].role == SYSTEM { d.nodes[0].role = PROJECT }
     let role = d.nodes[i].role
+    // Windows keeps hundreds of its own folders from everyone. Nobody can clean up there.
+    if l.denied && (!d.parts[0].on_windows() || role != INSTALLED) { d.denied += 1 }
     if (l.marks & LINKED) != 0 && role != INSTALLED { d.trees.push(l.id) }
     let inside = role == BLOAT || role == INSIDE
     let sum = l.loose
@@ -216,7 +223,7 @@ priv fn Disk.judge(mut d: Disk, node: u32, identity: FolderId) {
     let p = d.nodes[i].parent
     // Some systems keep the home folders in /var/home.
     let homes = d.nodes[p.to_u64()].role == INSTALLED && d.name(node) == "home" && d.path(node) == "/var/home"
-    if !homes && (d.nodes[p.to_u64()].role == INSTALLED || p == 0 && d.parts[0].linux && d.parts[0].root == "/" && linux_system("/${d.name(node)}")) { d.nodes[i].role = INSTALLED; return }
+    if !homes && (d.nodes[p.to_u64()].role == INSTALLED || p == 0 && d.parts[0].is_system(d.path(node))) { d.nodes[i].role = INSTALLED; return }
     // Git metadata is never a project directory to clean inside.
     if (d.nodes[i].marks & BARE) == BARE { d.nodes[i].role = SYSTEM; return }
     // A real checkout may itself be named target, .next, or node_modules.
@@ -224,7 +231,9 @@ priv fn Disk.judge(mut d: Disk, node: u32, identity: FolderId) {
     let project = homes || d.nodes[p.to_u64()].role == PROJECT
     let name = d.name(node)
     let grand = if p == 0 { "" } else { d.name(d.nodes[p.to_u64()].parent) }
-    if classify(name, d.name(p), grand, d.nodes[i].marks, d.nodes[p.to_u64()].marks, project) is .Some(kind) {
+    let kind = classify(name, d.name(p), grand, d.nodes[i].marks, d.nodes[p.to_u64()].marks, project)
+    if d.parts[0].on_windows() && windows_cache(name, d.name(p), grand) is .Some(k) { kind = .Some(k) }
+    if kind is .Some(kind) {
         d.nodes[i].role = BLOAT
         d.owner.insert(node, d.items.len().to_u32())
         d.items.push(Item { node, kind, identity })

@@ -1,0 +1,169 @@
+/// Scan and cleanup on Windows. What needs Windows itself returns early on other systems.
+namespace leech
+
+test "caches are found in the places that Windows tools use" {
+    let known: Vec<(str, Kind)> = [
+        ("AppData/Local/pnpm-cache", .Packages), ("Local/Yarn/Cache", .Packages), ("Yarn/Berry/cache", .Packages), ("Local/NuGet/v3-cache", .Packages)
+        ("Local/pip/cache", .Packages), ("Local/uv/cache", .Packages), ("Local/node-gyp/Cache", .Packages), ("Local/Pub/Cache", .Packages)
+        ("AppData/Local/ms-playwright", .Packages), ("Local/electron/Cache", .Caches), ("Local/electron-builder/Cache", .Caches)
+        ("Local/Cypress/Cache", .Caches), ("AppData/Local/Composer", .Caches), ("Local/vcpkg/archives", .Caches), ("Mozilla/sccache/cache", .Caches)
+        ("Profiles/abc.default-release/cache2", .Caches), ("AppData/Local/CrashDumps", .Caches), ("Local/Temp/setup123", .Caches), ("//$$RECYCLE.BIN", .Trash)
+    ]
+    for (path, kind) in known { let p = path.split("/"); assert windows_cache(p[2], p[1], p[0]) == Option.Some(kind) }
+    // Names that only mean something in their place, and folders that hold more than a cache.
+    for path in ["src/uv/cache", "src/app/Temp", "AppData/Local/Temp", "AppData/Local/Yarn", "AppData/Local/JetBrains", "AppData/Roaming/Composer", "Local/deno/gen"] {
+        let p = path.split("/")
+        assert windows_cache(p[2], p[1], p[0]) is .None
+    }
+}
+
+test "nothing on a Windows disk is offered in the folders of the system" {
+    for path in ["C:/Windows", "c:/windows/Temp/x", "D:/Program Files (x86)/app", "C:/ProgramData"] { assert windows_system(path) }
+    for path in ["C:/", "C:/Users/me/Windows", "C:/WindowsApps", "/Windows", "C:"] { assert !windows_system(path) }
+    if std.os.target_os() != 2 { return }
+    let d = Disk.new("C:/", 0)
+    d.merge(named(0, [("Program Files", 1), ("src", 2)], 0))
+    for id in [1u32, 2] {
+        d.merge(named(id, [("app", id + 10), ("shut", id + 20)], 0))
+        d.merge(named(id + 10, [("node_modules", id + 30)], PACKAGE))
+        d.merge(named(id + 30, [], 0))
+        let shut = named(id + 20, [], 0)
+        shut.listed[0].denied = true
+        d.merge(move shut)
+    }
+    d.finish()
+    // The closed folder in Program Files is no news, the one next to the projects is.
+    assert d.items.len() == 1 && d.path(d.items[0].node) == "C:/src/app/node_modules" && d.denied == 1
+}
+
+test "an answer of the Recycle Bin says why a folder stays" {
+    assert bin_problem(0) == ""
+    assert bin_problem(1).contains("cannot take it")
+    assert bin_problem(-2144927704).contains("A program uses a file") // 0x80270028
+    assert bin_problem(-2147467259) == "Windows could not move it to the Recycle Bin (error 0x80004005)"
+}
+
+test "a file counts for the first of its names" {
+    let s = Scan.new()
+    defer (move s).close()
+    if std.os.target_os() != 2 { return } // Other systems list the number of names.
+    for place in [5u64, 6, 5 + 64, 5 + 64 * 64, 5 + (7 << 48)] { assert s.first_name(place) && !s.first_name(place) }
+}
+
+/// Gives a file a length without the space for it.
+priv fn make_sparse(path: str, size: str) -> str needs { std.sys.Process } {
+    let at = as_shown(path)
+    let set = run_tool("C:\\Windows\\System32\\fsutil.exe", ["sparse", "setflag", at.clone()])
+    if set != "" { return set }
+    power("$$f = [IO.File]::Open('$at', 'Open'); $$f.SetLength($size); $$f.Close()")
+}
+
+priv fn bytes_at(d: Disk, path: str) -> u64 { if d.find(path) is .Some(node) { d.bytes(node) } else { 0 } }
+
+test "sizes on Windows are the space that files take" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, Shell, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        for name in ["plain", "sparse", "ntfs", "exe"] { put("$root/$name/one")? }
+        assert make_sparse("$root/sparse/one", "3TB") == ""
+        let compact = "C:\\Windows\\System32\\compact.exe"
+        assert run_tool(compact, ["/c", as_shown("$root/ntfs/one")]) == ""
+        assert run_tool(compact, ["/c", "/exe:lzx", as_shown("$root/exe/one")]) == ""
+        std.sys.Fs.make_dir_all("$root/twice")?
+        assert hard_link("$root/plain/one", "$root/twice/two") == ""
+        let d = read_disk(root)
+        assert d.files == 5 && d.denied == 0
+        assert bytes_at(d, "$root/sparse") >= FILE && bytes_at(d, "$root/sparse") < 2 * FILE
+        for name in ["ntfs", "exe"] { assert bytes_at(d, "$root/$name") > 0 && bytes_at(d, "$root/$name") < FILE / 4 }
+        let both = bytes_at(d, "$root/plain") + bytes_at(d, "$root/twice")
+        assert both >= FILE && both < FILE + FILE / 4
+    }
+}
+
+test "Windows finds folders with long paths and odd names" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, Shell, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let long = dir.path()
+        for _ in 0..4u64 { long = "$long/${std.text.repeat("å", 80)}" }
+        put("$long/package.json")?
+        put("$long/node_modules/a.js")?
+        let d = read_disk(dir.path())
+        assert d.denied == 0 && d.items.len() == 1
+        let path = d.path(d.items[0].node)
+        assert path == "$long/node_modules" && same_folder(usual_path(path), d.items[0].identity)
+    }
+}
+
+test "what a scan of Windows does not enter keeps the cache around it" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, Shell, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        for name in [".next", ".nuxt", ".turbo"] { put("$root/$name/file")? }
+        // As pnpm does it: a link to a folder that is somewhere else.
+        std.sys.Fs.make_dir_all("$root/away")?
+        assert link(root, "", "$root/.next/link") == ""
+        assert run_tool("C:\\Windows\\System32\\attrib.exe", ["+O", as_shown("$root/.nuxt/file")]) == ""
+        std.sys.Fs.make_dir_all("$root/.turbo/disk")?
+        let mounted = power("$$v = (mountvol C: /L).Trim(); mountvol '${as_shown(root)}\\.turbo\\disk' $$v; if ($$LASTEXITCODE) { exit 1 }") == "" // Only for administrators.
+        let d = read_disk(root)
+        if mounted { assert power("mountvol '${as_shown(root)}\\.turbo\\disk' /D") == "" }
+        assert d.files == 3 && d.denied == 0 && d.items.len() == 3
+        for it in d.items {
+            let why = if d.stuck(it) is .Some(v) { v.reason } else { "" }
+            assert why == (match d.name(it.node) { ".nuxt" => "Some of it is only in the cloud", ".turbo" => if mounted { "Another disk is mounted in it" } else { "" }, _ => "" })
+        }
+    }
+}
+
+/// Puts a folder back from the Recycle Bin, as Restore does in File Explorer.
+priv fn restore(path: str) -> str needs { std.sys.Process } {
+    let at = as_shown(path)
+    power("$$bin = (New-Object -ComObject Shell.Application).Namespace(10); $$hit = @($$bin.Items() | Where-Object { [IO.Path]::Combine($$_.ExtendedProperty('System.Recycle.DeletedFrom'), $$_.Name) -eq '$at' }); if ($$hit.Count -ne 1) { throw 'not in the bin' }; $$hit[0].InvokeVerb('undelete'); for ($$i = 0; $$i -lt 50 -and -not (Test-Path -LiteralPath '$at'); $$i++) { Start-Sleep -Milliseconds 100 }; if (-not (Test-Path -LiteralPath '$at')) { throw 'not restored' }")
+}
+
+test "a cleanup on Windows moves a folder to the Recycle Bin, where Restore finds it" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, Shell, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        put("$root/å app/package.json")?
+        put("$root/å app/node_modules/a b/index.js")?
+        let d = read_disk(root)
+        let path = d.path(d.items[0].node)
+        assert d.can_trash(d.items[0].node) && path == "$root/å app/node_modules"
+        assert Ask { node: 1, path: path.clone(), identity: d.items[0].identity }.move_away() == ""
+        assert !std.sys.Fs.exists(path)?
+        assert restore(path) == ""
+        assert std.sys.Fs.exists("$path/a b/index.js")?
+    }
+}
+
+test "what the Recycle Bin cannot take stays where it is" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, Shell, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = as_shown(dir.path())
+        for name in ["huge", "used"] { put("$root/$name/sub/file")? }
+        assert make_sparse("$root/huge/sub/file", "8TB") == ""
+        assert recycle("$root/huge").contains("cannot take it")
+        // A drive that is only another name for a folder has no bin.
+        let subst = "C:\\Windows\\System32\\subst.exe"
+        assert run_tool(subst, ["Q:", root.clone()]) == ""
+        let problem = recycle("Q:/used")
+        assert run_tool(subst, ["Q:", "/D"]) == ""
+        assert problem.contains("cannot take it")
+        let open = Folder.open(win_wide("$root/used/sub/file").view_of(), 0x8000_0000, 0, 0, 3, 0, 0)
+        assert recycle("$root/used").contains("A program uses a file")
+        assert Folder.close(open) != 0
+        for name in ["huge", "used"] { assert std.sys.Fs.exists("$root/$name/sub/file")? }
+        assert recycle("$root/none") != "" && recycle("$root/used.").contains("this name")
+    }
+}

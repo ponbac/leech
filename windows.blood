@@ -6,96 +6,199 @@ fn windows_root(path: str, cwd: str) -> str {
     std.text.replace(std.path.normalize_in(.Windows, full), "\\", "/")
 }
 
+/// The path for a Win32 call. With this prefix it can be longer than 260 units, and a name can end in
+/// a dot or a space.
 priv fn win_wide(path: str) -> Vec<u16> {
-    let units = std.utf16.utf8_to_utf16(std.text.replace(path, "/", "\\"))
+    let plain = std.text.replace(path, "/", "\\")
+    let units = std.utf16.utf8_to_utf16(if plain.starts_with("\\\\") { "\\\\?\\UNC${plain[1..plain.len()]}" } else { "\\\\?\\$plain" })
     units.push(0)
     move units
 }
 
-priv fn win_time(high: u32, low: u32) -> u32 {
-    let ticks = (high.to_u64() << 32) | low.to_u64()
-    std.num.min((ticks / 10_000_000).saturating_sub(11_644_473_600), 0xFFFF_FFFF).to_u32()
-}
+/// Unix seconds and nanoseconds of a time in steps of 100 ns since 1601.
+priv fn win_time(ticks: u64) -> (u32, u32) { (std.num.min((ticks / 10_000_000).saturating_sub(11_644_473_600), 0xFFFF_FFFF).to_u32(), (ticks % 10_000_000).to_u32() * 100) }
 
-/// Skip reparse points, offline items and cloud placeholders that require a recall.
-priv fn win_skip(attrs: u32) -> bool { (attrs & 0x0044_1400) != 0 }
+/// A file ID as one number. The high half is only in use on ReFS, where the low one can be zero.
+priv fn win_id(low: u64, high: u64) -> u64 { low ^ high.rotate_left(32) }
 
-@repr(C) @derive(Copy) priv struct WinCaseInfo { flags: u32 = NONE }
-
-/// FileCaseSensitiveInfo is per containing directory. Failure keeps exact-name behavior.
-priv fn win_case_flags(path: [u16]) -> u32 needs { Folder } {
-    if std.os.target_os() != 2 { return NONE }
-    // READ_ATTRIBUTES, share all, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT.
-    let h = Folder.open_dir(path, 0x80, 7, 0, 3, 0x0220_0000, 0)
-    if h == 0xFFFF_FFFF_FFFF_FFFF { return NONE }
-    defer { let _ = Folder.close_dir(h) }
-    let info = WinCaseInfo {}
-    if Folder.case_info(h, 23, mut info, 4) == 0 { return NONE }
-    info.flags
-}
+/// Whether reading the entry would download it: `OFFLINE`, `RECALL_ON_OPEN` or `RECALL_ON_DATA_ACCESS`.
+priv fn win_recall(attrs: u32) -> bool { (attrs & 0x0044_1000) != 0 }
 
 priv fn win_cargo_alias_marks(aliases: u32, cargo_file: bool, flags: u32) -> u32 {
     if flags != 0 { return 0 }
     if cargo_file || (aliases & CARGO) != 0 { aliases } else { 0 }
 }
 
-fn Scan.list_windows(s: Scan, job: Work, mut me: Listed, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
-    if std.os.target_os() != 2 { return }
-    let folder = std.text.from_utf8_lossy(job.path.view_of())
-    let wide = win_wide(folder)
-    if win_skip(Folder.attributes(wide.view_of())) { me.denied = true; return }
-    let prefix = if folder.ends_with("/") { folder.clone() } else { "$folder/" }
-    let pattern = win_wide("$prefix*")
-    let data = std.sys.WinFindDataW {
-        attrs: 0, creation_lo: 0, creation_hi: 0, access_lo: 0, access_hi: 0
-        write_lo: 0, write_hi: 0, size_hi: 0, size_lo: 0, reserved0: 0, reserved1: 0
-        file_name: [0u16; 260], alt_file_name: [0u16; 14]
-    }
-    let handle = Folder.first(pattern.view_of(), mut data)
-    if handle == 0xFFFF_FFFF_FFFF_FFFF { me.denied = Folder.last_error() != 2; return }
-    defer { let _ = Folder.close_find(handle) }
-    let aliases: u32 = 0
-    loop {
-        if s.stop.load(.Acquire) { break }
-        if !win_skip(data.attrs) {
-            let n: u64 = 0
-            while n < 260 && data.file_name[n] != 0 { n += 1 }
-            let name = try { std.utf16.utf16_to_utf8_strict(data.file_name[0..n])? } catch { std.Malformed { .. } => { me.denied = true; "" } }
-            if name != "" && name != "." && name != ".." && name != "$$Recycle.Bin" && name != "System Volume Information" {
-                let directory = (data.attrs & 16) != 0
-                let mark = mark_of(name, !directory)
-                me.marks = me.marks | mark
-                if directory {
-                    if ascii_name(name, "target") && name != "target" { aliases = aliases | WIN_CARGO_TARGET }
-                    let id = s.next_id.fetch_add(1, .Relaxed)
-                    out.add_kid(id, name, true, 0, 0)
-                    let path = std.bytes.Bytes.with_capacity(prefix.len() + name.len())
-                    path.push_str(prefix)
-                    path.push_str(name)
-                    mine.push(Work { id, path })
-                } else {
-                    if mark != CARGO && ascii_name(name, "cargo.toml") { aliases = aliases | CARGO }
-                    if mark == GIT {
-                        try {
-                            let dir = std.os.DirFd.open_path_bytes(job.path.view_of(), false)?
-                            defer std.os.DirFd.close_quiet(move dir)
-                            if linked_tree(dir) { me.marks = me.marks | LINKED }
-                        } catch { std.os.Errno { .. } => me.denied = true }
-                    }
-                    let size = (data.size_hi.to_u64() << 32) | data.size_lo.to_u64()
-                    let modified = win_time(data.write_hi, data.write_lo)
-                    me.files += 1
-                    me.newest = std.num.max(me.newest, modified)
-                    if size < BIG_FILE { me.loose += size } else {
-                        out.add_kid(s.next_id.fetch_add(1, .Relaxed), name, false, size, modified)
-                    }
-                }
-            }
+/// `FileIdExtdDirectoryInfo`, and `FileIdBothDirectoryInfo` for a filesystem that does not know it.
+priv const WIN_LIST: u32 = 19
+priv const WIN_LIST_OLD: u32 = 10
+
+/// One entry of a listing. Its UTF-16 name is `raw[name_at..name_end]`.
+priv struct WinEntry { next: u64, tag: u32, size: u64, place: u64, name_at: u64, name_end: u64, e: Entry }
+
+/// Decodes the entry at `at`. Both kinds only differ after the length of the name.
+priv fn win_entry(raw: [u8], at: u64, kind: u32) -> WinEntry {
+    let new = kind == WIN_LIST
+    let attrs = std.bytes.load_u32_le(raw, at + 56)
+    let name_at = at + if new { 88 } else { 104 }
+    let dir = (attrs & 0x10) != 0
+    let (modified, nanos) = win_time(std.bytes.load_u64_le(raw, at + 24))
+    let (low, high) = if new { (std.bytes.load_u64_le(raw, at + 72), std.bytes.load_u64_le(raw, at + 80)) } else { (std.bytes.load_u64_le(raw, at + 96), 0u64) }
+    WinEntry {
+        // The upper 16 bits of an ID of NTFS only say how often its place was used again. Without them the
+        // IDs are small numbers next to each other.
+        place: if high == 0 { low & 0xFFFF_FFFF_FFFF } else { win_id(low, high) }
+        next: std.bytes.load_u32_le(raw, at).to_u64(), size: std.bytes.load_u64_le(raw, at + 40)
+        tag: if (attrs & 0x400) != 0 { std.bytes.load_u32_le(raw, at + if new { 68 } else { 64 }) } else { 0 }
+        name_at, name_end: name_at + std.bytes.load_u32_le(raw, at + 60).to_u64()
+        e: Entry {
+            end: 0, regular: !dir, dir, flags: if win_recall(attrs) { DATALESS } else { 0 }, modified, nanos, bytes: std.bytes.load_u64_le(raw, at + 48), ino: win_id(low, high)
         }
-        if Folder.next_file(handle, mut data) == 0 { me.denied = me.denied || Folder.last_error() != 18; break }
-        continue()
+    }
+}
+
+/// The name as UTF-8 in `out`. False when it has no such form.
+priv fn win_name(raw: [u8], from: u64, to: u64, mut out: std.bytes.Bytes) -> bool {
+    out.clear()
+    let at = from
+    while at < to && raw[at] < 0x80 && raw[at + 1] == 0 { out.push_byte(raw[at]); at += 2 }
+    if at == to { return true }
+    let units: Vec<u16> = []
+    for i in 0..(to - from) / 2 { units.push(std.bytes.load_u16_le(raw, from + i * 2)) }
+    out.clear()
+    try { out.push_str(std.utf16.utf16_to_utf8_strict(units.view_of())?); true } catch { std.Malformed { .. } => false }
+}
+
+/// The open folder, or `BAD_HANDLE`. A link opens as itself.
+priv fn win_open(path: str) -> u64 needs { Folder } {
+    // SYNCHRONIZE | READ_ATTRIBUTES | LIST_DIRECTORY, share all, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT.
+    Folder.open(win_wide(path).view_of(), 0x0010_0081, 7, 0, 3, 0x0220_0000, 0)
+}
+
+const BAD_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// The volume, file ID and last change of an open folder, or zeros.
+priv fn win_identity(folder: u64) -> FolderId needs { Folder } {
+    let (id, times) = (std.bytes.Bytes.zeroed(52), std.bytes.Bytes.zeroed(40))
+    // FileIdInfo and FileBasicInfo.
+    if !win_ask(folder, 0, mut times, 40) { return FolderId {} }
+    let (seconds, nanos) = win_time(std.bytes.load_u64_le(times.view_of(), 16))
+    if win_ask(folder, 18, mut id, 24) {
+        let raw: [u8] = id.view_of()
+        return FolderId { device: std.bytes.load_u64_le(raw, 0), ino: win_id(std.bytes.load_u64_le(raw, 8), std.bytes.load_u64_le(raw, 16)), seconds, nanos }
+    }
+    // FAT and exFAT only know the older question.
+    let into: [u8] = id.slice_mut(0, 52)
+    if Folder.old_info(folder, mut into) == 0 { return FolderId {} }
+    let raw: [u8] = id.view_of()
+    FolderId { device: std.bytes.load_u32_le(raw, 28).to_u64(), ino: std.bytes.load_u64_le(raw, 44).rotate_left(32), seconds, nanos }
+}
+
+/// What the folder at `path` is now.
+fn windows_identity(path: str) -> FolderId needs { Folder } {
+    let folder = win_open(path)
+    if folder == BAD_HANDLE { return FolderId {} }
+    defer { let _ = Folder.close(folder) }
+    win_identity(folder)
+}
+
+priv fn win_ask(folder: u64, kind: u32, mut out: std.bytes.Bytes, size: u64) -> bool needs { Folder } {
+    let into: [u8] = out.slice_mut(0, size)
+    Folder.info(folder, kind, mut into, size.to_u32()) != 0
+}
+
+/// Whether another disk is mounted at the folder. A junction to a folder is only a link.
+priv fn win_mounted(path: std.bytes.Bytes) -> bool needs { Folder } {
+    let volume: Vec<u16> = Vec.filled<u16>(64, 0)
+    let into: [u16] = volume.slice_mut(0, 64)
+    Folder.volume_at(win_wide("${std.text.from_utf8_lossy(path.view_of())}/").view_of(), mut into, 64) != 0
+}
+
+/// `compact /exe` stores a file behind a filter, and a listing then says that it takes nothing.
+priv fn win_packed(path: std.bytes.Bytes) -> u64 needs { Folder } {
+    let high: u32 = 0
+    let low = Folder.stored_size(win_wide(std.text.from_utf8_lossy(path.view_of())).view_of(), mut high)
+    if low == NONE && Folder.last_error() != 0 { 0 } else { (high.to_u64() << 32) | low.to_u64() }
+}
+
+/// The files counted so far, a bit for each. A listing does not say how many names a file has.
+struct Seen { words: std.Map<u64, u64> = std.Map.new() }
+
+priv const SEEN_SHARDS: u64 = 64
+
+/// Whether the scan sees the file for the first time.
+fn Scan.first_name(s: Scan, place: u64) -> bool {
+    let (word, bit) = (place >> 6, 1u64 << (place & 63).to_u32())
+    s.seen[(word >> 6) % SEEN_SHARDS].with(|mut m| {
+        let was = m.words.get(word) ?? 0
+        if (was & bit) != 0 { return false }
+        m.words.insert(word, was | bit)
+        true
+    })
+}
+
+fn Scan.list_windows(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut me: Listed, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
+    if std.os.target_os() != 2 { return }
+    let folder = win_open(std.text.from_utf8_lossy(job.path.view_of()))
+    if folder == BAD_HANDLE { me.denied = true; return }
+    defer { let _ = Folder.close(folder) }
+    // What the folder around it says about this one can be old.
+    me.identity = win_identity(folder)
+    let aliases: u32 = 0
+    let kind = WIN_LIST
+    let name = std.bytes.Bytes.with_capacity(256)
+    let first = true
+    while !s.stop.load(.Acquire) {
+        if !win_ask(folder, kind, mut buf, CHUNK) {
+            let code = Folder.last_error()
+            if first && kind == WIN_LIST && code != 5 && code != 18 { kind = WIN_LIST_OLD; continue }
+            me.denied = me.denied || code != 18 // ERROR_NO_MORE_FILES
+            break
+        }
+        first = false
+        let raw: [u8] = buf.view_of()
+        let at: u64 = 0
+        loop {
+            let w = win_entry(raw, at, kind)
+            let last = w.next == 0
+            at += w.next
+            if !win_name(raw, w.name_at, w.name_end, mut name) { me.denied = true } else { s.add_windows(job, kind, w, name.view_of(), mut aliases, mut me, mut mine, mut out) }
+            if last { break }
+            continue()
+        }
     }
     if aliases != 0 && !me.denied && !s.stop.load(.Acquire) {
-        me.marks = me.marks | win_cargo_alias_marks(aliases, (me.marks & CARGO) != 0, win_case_flags(wide.view_of()))
+        // FileCaseSensitiveInfo. Without an answer only the exact names count.
+        let flags = std.bytes.Bytes.zeroed(4)
+        let known = win_ask(folder, 23, mut flags, 4)
+        me.marks = me.marks | win_cargo_alias_marks(aliases, (me.marks & CARGO) != 0, if known { std.bytes.load_u32_le(flags.view_of(), 0) } else { NONE })
     }
+}
+
+priv fn Scan.add_windows(s: Scan, job: Work, kind: u32, move w: WinEntry, name: [u8], mut aliases: u32, mut me: Listed, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
+    if same(name, ".") || same(name, "..") || same(name, "System Volume Information") { return }
+    let e = move w.e
+    // The bit says that the entry stands for another one: a symlink, a junction or a mounted disk.
+    if (w.tag & 0x2000_0000) != 0 {
+        if w.tag == 0xA000_0003 && win_mounted(path_of(job, name)) { me.marks = me.marks | MOUNT }
+        return
+    }
+    let mark = mark_of(name, e.regular)
+    if e.dir && ascii_name(name, "target") && !same(name, "target") { aliases = aliases | WIN_CARGO_TARGET }
+    if e.regular && mark != CARGO && ascii_name(name, "cargo.toml") { aliases = aliases | CARGO }
+    if e.regular && (e.flags & DATALESS) == 0 {
+        // The old listing is for filesystems without hard links.
+        if w.size > 0 && kind == WIN_LIST && !s.first_name(w.place) { e.bytes = 0 }
+        else if w.size > 0 && e.bytes == 0 { e.bytes = win_packed(path_of(job, name)) }
+        if mark == GIT || mark == CACHE_TAG {
+            try {
+                let dir = std.os.DirFd.open_path_bytes(job.path.view_of(), false)?
+                defer std.os.DirFd.close_quiet(move dir)
+                add_marks(dir, e, name, mut me)
+            } catch { std.os.Errno { .. } => me.denied = true }
+            mark = 0
+        }
+    }
+    if mark != CACHE_TAG { me.marks = me.marks | mark }
+    s.count_entry(job, e, name, mut me, mut mine, mut out)
 }

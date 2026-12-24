@@ -78,7 +78,7 @@ fn absolute(path: str, home: str) -> str needs { std.sys.FsSys, Shell } {
 priv fn is_windows_file(path: str) -> bool needs { Folder } {
     if std.os.target_os() != 2 { return false }
     let attrs = Folder.attributes(win_wide(path).view_of())
-    !win_skip(attrs) && (attrs & 16) == 0
+    attrs != NONE && (attrs & 16) == 0
 }
 
 /// Unix seconds, to compare with the times of files.
@@ -149,12 +149,13 @@ priv fn space_at(root: str) -> Space needs { Volume } {
 
 /// Compare the final path without following a replacement symlink. A pathname
 /// can still change between this check and the external Trash command.
-fn same_folder(path: str, identity: FolderId) -> bool needs { std.os.Libc } {
+fn same_folder(path: str, identity: FolderId) -> bool needs { std.os.Libc, Folder } {
     if identity.device == 0 || identity.ino == 0 { return false }
+    if std.os.target_os() == 2 { return windows_identity(path) == identity }
     let st = std.sys.zero_stat()
     if std.os.lstat_code(path, mut st) != 0 || (std.sys.stat_mode(st) & 0xF000) != 0x4000 { return false }
     let modified = std.sys.stat_mtime(st)
-    std.sys.stat_dev(st) == identity.device && std.sys.stat_ino(st) == identity.ino &&
+    std.sys.stat_dev(st) == identity.device && stat_id(st) == identity.ino &&
         modified.sec == identity.seconds.to_i64() && modified.nsec == identity.nanos.to_i64()
 }
 
@@ -195,10 +196,13 @@ fn save_file(path: str, text: str) -> bool needs { std.sys.Fs } {
 }
 
 /// `at` is the usual path.
-fn trash_path(at: str) -> str needs { std.sys.Process } {
+fn trash_path(at: str) -> str needs { std.sys.Process, Shell } {
     // Disk.path uses display names. A replacement character may stand for an invalid UTF-8
     // byte, so the path could name a different file that must not be moved to the trash.
-    if !at.starts_with("/") || at == "/" || at.contains("�") { return "Cannot safely move this path to Trash" }
+    let windows = std.os.target_os() == 2
+    let below = if windows { at.len() > 3 && names_drive(at) || at.starts_with("//") } else { at.starts_with("/") && at != "/" }
+    if !below || at.contains("�") { return "Cannot safely move this path to ${trash_name("")}" }
+    if windows { return recycle(at) }
     if std.os.target_os() == 1 { return run_tool("/usr/bin/trash", [at.clone()]) }
     // It names the path twice before it says why.
     let said = run_tool("gio", ["trash", "--", at.clone()]).split(": ")
@@ -247,7 +251,6 @@ fn time_scan(folder: str) -> u8 needs { std.tasks.Tasks, std.os.Libc, std.sys.Cl
     d.finish()
     let done = std.perf.now_ns()
     let out = "${count_text(d.files)} files, ${count_text(d.nodes.len())} nodes, ${count_text(d.denied)} private, ${size_text(d.bytes(0))}, ${size_text(d.bloat(0))} bloat in ${d.items.len() - d.trees.len()} items\nread ${(read - start) / 1_000_000} ms, finish ${(done - read) / 1_000_000} ms\n"
-    if std.os.target_os() == 2 { out.push("Sizes are logical file lengths, not estimates of space freed.\n") }
     out.push("  ${d.trees.len()} linked worktrees\n")
     for k in KINDS { let s = d.sums[k.ix()]; if s.count > 0 { out.push("  ${size_text(s.bytes)}\t${s.count}\t${k.label()}\n") } }
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { .. } => return 1 }

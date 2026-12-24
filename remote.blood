@@ -62,7 +62,7 @@ fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs
 }
 
 /// Says hello, and then does the task that the window sends. Half a task is none.
-priv fn work_for_window() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, Shell } {
+priv fn work_for_window() -> u8 needs { std.os.Libc, Folder, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, Shell } {
     if !send(std.bytes.of_str(greeting()).view_of()) { return 1 }
     let .Some(task) = asked() else { std.sys.Stdio.eprintln("leech: the task did not arrive"); return 1 }
     if task.run(t3_home(), |did| if did is .Some(d) { send_frame(std.bytes.of_str(std.json.encode(d)).view_of()) } else { true }) && send([0, 0, 0, 0]) { 0 } else { 1 }
@@ -281,7 +281,7 @@ fn Line.read_next(l: Line) needs { std.tasks.Tasks, std.os.Libc, Folder, Volume,
 }
 
 /// Does its task on this machine.
-priv fn Reader.work(r: Reader, l: Line) -> str needs { std.tasks.Tasks, std.os.Libc, std.sys.Process, std.sys.Fs, Shell } {
+priv fn Reader.work(r: Reader, l: Line) -> str needs { std.tasks.Tasks, std.os.Libc, Folder, std.sys.Process, std.sys.Fs, Shell } {
     if r.task is .Some(t) { let _ = t.run(l.t3, |did| { if did is .Some(d) { r.tell(l, .Did(d.clone())) }; r.wanted(l) }) }
     ""
 }

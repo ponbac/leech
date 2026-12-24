@@ -31,7 +31,7 @@ fn judge_item(d: Disk, it: Item, path: str, git: Git) -> Verdict {
     if !plain_path(path) { return because(.Review, "Its path holds characters that a command could get wrong") }
     if git == .Tracked { return because(.Keep, "Git tracks files in it") }
     if d.blocked(it) is .Some(v) { return v }
-    if !d.built_here(it) { return because(.Review, shared_reason(it.kind)) }
+    if !d.built_here(it) { return because(.Review, if d.left_behind(it) { LEFT_BEHIND } else { shared_reason(it.kind) }) }
     if own_files(it.kind, d.name(it.node)) is .Some(reason) { return because(.Review, reason) }
     if git == .Unknown { return because(.Review, "Git did not answer") }
     if git == .NotIgnored { return because(.Review, "Git does not ignore it") }
@@ -70,6 +70,14 @@ priv fn own_files(kind: Kind, name: str) -> Option<str> {
     if kind == .Terraform { return .Some("Can hold the only copy of a local state") }
     if kind == .Dotnet && name == "bin" { return .Some("The app runs here, so it can hold its data and settings") }
     .None
+}
+
+priv const LEFT_BEHIND: str = "A program left it behind. Look through it first"
+
+/// Whether the item is what `Temp` or the folder for crash dumps holds on Windows. Nothing makes it again.
+fn Disk.left_behind(d: Disk, it: Item) -> bool {
+    if d.part_of(it.node) is .Some(p) && !p.on_windows() { return false }
+    it.kind == .Caches && (std.text.ascii_lower_str(d.name(it.node)) == "crashdumps" || std.text.ascii_lower_str(d.name(d.parent(it.node))) == "temp")
 }
 
 priv fn shared_reason(kind: Kind) -> str {

@@ -1,0 +1,24 @@
+/// The Recycle Bin of Windows. A folder that it cannot take stays where it is.
+namespace leech
+
+/// Moves the folder at `path` to the Recycle Bin. Returns why it is not there, or nothing.
+fn recycle(path: str) -> str needs { Shell } {
+    if std.os.target_os() != 2 { return "" }
+    // The shell drops a dot or a space at the end of a name, and then finds another folder.
+    if path.split("/").any(|part: str| -> bool { part.ends_with(".") || part.ends_with(" ") }) { return "The Recycle Bin cannot take a folder with this name" }
+    bin_problem(Shell.recycle(std.sys.utf8_to_utf16_nul(as_shown(path)).view_of()))
+}
+
+/// What an answer of `leech_recycle` means.
+fn bin_problem(code: i32) -> str {
+    let hex = std.text.fmt_hex_u64(code.to_i64().to_u64() & 0xFFFF_FFFF, 8)
+    match hex {
+        "00000000" => ""
+        "00000001" => "The Recycle Bin cannot take it, so it stays. It is too large, holds paths that are too long, or its drive has no Recycle Bin"
+        // Sharing violations of the file system and of the shell.
+        "80070020" | "80270027" | "80270028" => "A program uses a file in it. Close the program and try again"
+        "80070005" | "80270021" | "80270022" => "Windows does not let you move it"
+        "80070002" | "80070003" => "The path is gone or too long for the Recycle Bin"
+        _ => "Windows could not move it to the Recycle Bin (error 0x$hex)"
+    }
+}

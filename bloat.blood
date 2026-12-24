@@ -24,9 +24,12 @@ pub fn Kind.label(k: Kind) -> str {
         .Node => "node_modules", .Rust => "Rust builds", .Web => "Web builds", .Python => "Python envs"
         .Go => "Go caches", .Java => "Java builds", .Flutter => "Flutter builds", .Cpp => "CMake builds"
         .Terraform => "Terraform", .Dotnet => ".NET builds", .Packages => "Package downloads", .Xcode => "Xcode", .Models => "AI models"
-        .Caches => "App caches", .Trash => "Trash", .Tree => "Git worktrees"
+        .Caches => "App caches", .Trash => trash_name(""), .Tree => "Git worktrees"
     }
 }
+
+/// What the computer calls its trash. `host` is nothing for this one, and no other one has Windows.
+fn trash_name(host: str) -> str { if host == "" && std.os.target_os() == 2 { "Recycle Bin" } else { "Trash" } }
 
 /// What brings the folder back, as the end of a sentence.
 pub fn Kind.remedy(k: Kind) -> str {
@@ -36,7 +39,7 @@ pub fn Kind.remedy(k: Kind) -> str {
         .Flutter => "Comes back with flutter build", .Cpp => "Comes back with cmake", .Terraform => "Comes back with terraform init"
         .Dotnet => "Comes back with dotnet build"
         .Packages => "Comes back with the next install", .Xcode => "Comes back with the next build"
-        .Models => "Comes back with a new download", .Caches => "The app makes it again", .Trash => "Empty the Trash to free the space", .Tree => "Check local changes and the pull request"
+        .Models => "Comes back with a new download", .Caches => "The app makes it again", .Trash => "Empty the ${trash_name("")} to free the space", .Tree => "Check local changes and the pull request"
     }
 }
 
@@ -147,6 +150,35 @@ pub fn classify(name: str, parent: str, grand: str, own: u32, beside: u32, proje
     }
     if (own & CACHE_TAG) != 0 || name == "Code Cache" || name == "GPUCache" || name == "Cache_Data" || name == "CachedData" || name == "CacheStorage" { return .Some(.Caches) }
     .None
+}
+
+/// The caches that tools keep in other places on Windows, most of them in `AppData/Local`. Windows
+/// ignores the case of a name.
+fn windows_cache(folder: str, around: str, above: str) -> Option<Kind> {
+    let (name, parent, grand) = (std.text.ascii_lower_str(folder), std.text.ascii_lower_str(around), std.text.ascii_lower_str(above))
+    if name == "$$recycle.bin" { return .Some(.Trash) }
+    if name == "cache2" && grand == "profiles" { return .Some(.Caches) } // Firefox
+    if parent == "local" && grand == "appdata" {
+        return match name { "pnpm-cache" | "ms-playwright" => .Some(.Packages), "composer" | "crashdumps" => .Some(.Caches), _ => .None }
+    }
+    if grand == "yarn" && parent == "berry" && name == "cache" { return .Some(.Packages) }
+    if grand == "mozilla" && parent == "sccache" && name == "cache" { return .Some(.Caches) }
+    if grand != "local" { return .None }
+    match "$parent/$name" {
+        "yarn/cache" | "nuget/v3-cache" | "pip/cache" | "uv/cache" | "node-gyp/cache" | "pub/cache" => .Some(.Packages)
+        "electron/cache" | "electron-builder/cache" | "cypress/cache" | "vcpkg/archives" => .Some(.Caches)
+        _ => if parent == "temp" { .Some(.Caches) } else { .None }
+    }
+}
+
+/// Whether `path` is in a part of a Windows disk that belongs to Windows or to installed programs.
+fn windows_system(path: str) -> bool {
+    let parts = std.text.ascii_lower_str(path).split("/")
+    if parts.len() < 2 || parts[0].len() != 2 || parts[0].byte(1) != ':' { return false }
+    match parts[1] {
+        "windows" | "windows.old" | "program files" | "program files (x86)" | "programdata" | "recovery" | "perflogs" | "config.msi" | "$$winreagent" => true
+        _ => false
+    }
 }
 
 /// Whether `path` is in a part of Linux that belongs to the package manager. A `node_modules` or a

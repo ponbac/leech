@@ -379,7 +379,7 @@ priv fn chain_name(d: Disk, c: Cell) -> str {
     let out = d.name(c.node)
     let at = c.node
     while at != c.top { at = d.parent(at); out = "${d.name(at)}/$out" }
-    out
+    d.shown(c.node, out)
 }
 
 priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
@@ -397,7 +397,7 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
         let left = "Red is what your tools can build or download again."
         if a.disk.denied > 0 && !a.reading {
             let count = count_text(a.disk.denied)
-            left = if a.disk.parts.len() == 1 && a.disk.parts[0].on_windows() { "Windows could not read all entries in $count folders." } else if !a.disk.parts.any(|p: Source| -> bool { !p.linux && !p.on_windows() }) { "Could not read all entries in $count folders." } else { "macOS kept $count folders private. Full Disk Access shows them." }
+            left = if a.disk.parts.len() == 1 && a.disk.parts[0].on_windows() { "Windows kept $count folders private." } else if !a.disk.parts.any(|p: Source| -> bool { !p.linux && !p.on_windows() }) { "Could not read all entries in $count folders." } else { "macOS kept $count folders private. Full Disk Access shows them." }
         }
         let right = if a.reading || a.disk.parts.is_empty() { "" } else { "${count_text(a.disk.files)} files ${if a.disk.parts.len() > 1 { "on ${a.disk.parts.len()} machines" } else { "in ${fixed(a.took.to_f64(), 1)} s" }}" }
         // Describe the same target that a click opens.
@@ -442,7 +442,6 @@ priv fn panel(a: App, mut v: ui.View<Msg>) {
             v.col("numbers", ui.Box { w: .Fixed(inner - drop) }) { mut v =>
                 v.text("lead", lead, font(mut v, 13.0, ui.FACE_MEDIUM, 0.72))
                 v.text("total", size_text(a.shown.to_u64()), font(mut v, if a.shown >= 1.0e11 { 36.0 } else { 41.0 }, SERIF, 1.0))
-                if std.os.target_os() == 2 { v.text("sizeBasis", "Logical size · not space freed", font(mut v, 12.0, ui.FACE_REGULAR, 0.72)) }
             }
             v.stack("drop", ui.Box { w: .Fixed(drop), h: .Fixed(drop * 1.145) }) { mut v =>
                 let share = std.num.clamp(a.shown / std.num.max(1.0, d.bytes(a.focus).to_f64()), 0.0, 1.0)
@@ -559,20 +558,18 @@ priv fn categories(a: App, d: Disk, mut v: ui.View<Msg>, inner: f32) {
     } else { kinds(a, d, mut v, inner) }
 }
 
-/// The disk as one glass tube: what stays, what can go, and what is free. On Windows, volume capacity
-/// and logical scan totals cannot share a stack.
-priv fn tube_widths(a: App, used: f64, w: f32, windows: bool) -> (f32, f32) {
+/// The disk as one glass tube: what stays, what can go, and what is free.
+priv fn tube_widths(a: App, used: f64, w: f32) -> (f32, f32) {
     let volume = a.whole() && a.space.total > 0
-    let capacity_only = volume && windows
     let all = if volume { a.space.total.to_f64() } else { std.num.max(used, 1.0) }
-    let bad = if capacity_only { 0.0 } else { std.num.min(a.shown, used) }
-    let taken = if volume && (capacity_only || !a.reading) { all - a.space.free.to_f64() } else { used }
+    let bad = std.num.min(a.shown, used)
+    let taken = if volume && !a.reading { all - a.space.free.to_f64() } else { used }
     let keep = (w.to_f64() * std.num.clamp((taken - bad) / all, 0.0, 1.0)).to_f32()
     (keep, (w.to_f64() * bad / all).to_f32())
 }
 
 priv fn tube(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
-    let (keep, red) = tube_widths(a, d.bytes(0).to_f64(), w, std.os.target_os() == 2)
+    let (keep, red) = tube_widths(a, d.bytes(0).to_f64(), w)
     v.stack("tube", ui.Box { w: .Fixed(w), h: .Fixed(12.0), style: v.style(ui.Style { radius: 6.0, clip_children: true, bg: .Some(ink(SOLID, 1.0)), border_w: 1.0, border: .Some(ink(0x382c2e, 1.0)) }) }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, keep, 12.0), fill: ink(0x6b5a58, 1.0) })
         if red > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(keep, 0.0, red, 12.0), fill: ink(0xf0223c, 1.0) }) }
@@ -653,7 +650,7 @@ priv fn kinds(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
 }
 
 /// Names that many tools use, so they say nothing about whose folder it is.
-priv const VAGUE: [str; 16] = ["Cache_Data", "Code Cache", "GPUCache", "CachedData", "CacheStorage", "Cache", "Caches", "Service Worker", "Default", "caches", "cache", "store", "mod", "pkg", "registry", "repository"]
+priv const VAGUE: [str; 17] = ["Cache_Data", "Code Cache", "GPUCache", "CachedData", "CacheStorage", "Cache", "Caches", "Service Worker", "Default", "caches", "cache", "store", "mod", "pkg", "registry", "repository", "v3-cache"]
 
 priv fn vague(name: str) -> bool {
     for v in VAGUE { if v == name { return true } }
@@ -669,7 +666,7 @@ pub fn title(d: Disk, it: Item) -> str {
         return d.name(at)
     }
     let p = d.parent(it.node)
-    if d.is_top(p) || d.is_top(d.parent(p)) { d.name(p) } else { "${d.name(d.parent(p))}/${d.name(p)}" }
+    if d.is_top(p) || d.is_top(d.parent(p)) { d.name(p) } else { d.shown(p, "${d.name(d.parent(p))}/${d.name(p)}") }
 }
 
 priv fn bulk_review(a: App, mut v: ui.View<Msg>, w: f32) {
@@ -693,8 +690,9 @@ priv fn bulk_review(a: App, mut v: ui.View<Msg>, w: f32) {
         }
     }
     v.spacer("actionsGap", .Fill, .Fixed(12.0))
+    let bin = if a.bulk.nodes.any(|node: u32| -> bool { a.disk.is_remote(node) }) { "Trash" } else { trash_name("") }
     if a.busy {
-        v.text("progress", "Moving to Trash · ${a.moves.left()} left", font(mut v, 13.0, ui.FACE_MEDIUM, 0.9))
+        v.text("progress", "Moving to $bin · ${a.moves.left()} left", font(mut v, 13.0, ui.FACE_MEDIUM, 0.9))
         return
     }
     v.text("notice", "Check the paths before you confirm.", font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
@@ -702,7 +700,7 @@ priv fn bulk_review(a: App, mut v: ui.View<Msg>, w: f32) {
     v.row("confirm", ui.Box { w: .Fixed(w), gap: 8.0 }) { mut v =>
         v.button_box("back", "Back", .Fixed(70.0), .Fixed(34.0), control(mut v, false), .Up)
         let red = v.style(ui.Style { radius: 8.0, font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), text_trim: .Cap, pad: ui.Insets.xy(2.0, 5.0), color: .Some(ink(BONE, 1.0)), bg: .Some(ink(FRESH, 1.0)), hover_bg: .Some(ink(0xec2a40, 1.0)) })
-        v.button_box("confirm", "Move $label to Trash", .Fixed(w - 78.0), .Fixed(34.0), red, .MoveBulk)
+        v.button_box("confirm", "Move $label to $bin", .Fixed(w - 78.0), .Fixed(34.0), red, .MoveBulk)
     }
 }
 
@@ -713,7 +711,7 @@ priv fn selection(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
         if a.filters.shelf == .Cleanup && a.note == "" && !a.results.is_empty() {
             v.row("selection", ui.Box { w: .Fixed(w), h: .Fixed(28.0), align: .Center, gap: 6.0 }) { mut v =>
                 if a.bulk.nodes.is_empty() {
-                    v.text("help", if std.os.target_os() == 2 { "Select a folder to review in File Explorer" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
+                    v.text("help", "Check folders for bulk cleanup", font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
                 } else {
                     v.text("total", "${a.bulk.nodes.len()} selected · ${size_text(a.bulk_size())}", font(mut v, 12.0, ui.FACE_SEMIBOLD, 1.0))
                     v.space()
@@ -849,7 +847,8 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
             let can_trash = d.can_trash(node)
             if can_trash {
                 let red = v.style(ui.Style { radius: 8.0, font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), text_trim: .Cap, pad: ui.Insets.xy(2.0, 5.0), opacity: if a.reading { 0.4 } else { 1.0 }, color: .Some(ink(if a.armed { DEEP } else { BONE }, 1.0)), bg: .Some(if a.armed { ink(BONE, 1.0) } else { ink(FRESH, 1.0) }), hover_bg: .Some(if a.armed { ink(0xffffff, 1.0) } else { ink(0xec2a40, 1.0) }) })
-                let text = if a.reading { "Scanning…" } else if a.busy { "Moving…" } else if a.armed { "Confirm move to Trash" } else { "Move to Trash" }
+                let bin = trash_name(a.host_of(node))
+                let text = if a.reading { "Scanning…" } else if a.busy { "Moving…" } else if a.armed { if bin == "Trash" { "Confirm move to Trash" } else { "Confirm move" } } else { "Move to $bin" }
                 let room = if far { w - 34.0 } else { w - 34.0 - 84.0 }
                 let all = if far && !a.reading && !a.busy { "$text on ${a.host_of(node)}" } else { text }
                 v.button_box("drain", fit(mut v, all, room - 12.0, ui.Font.sized(13.0, ui.FACE_SEMIBOLD), .End), .Fixed(room), .Fixed(34.0), red, .Drain)
@@ -866,7 +865,7 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
 fn Disk.what_next(d: Disk, it: Item) -> str {
     if it.kind == .Tree { return "Review only · no files will move" }
     if d.bloat(it.node) == 0 { return "Outside the current filters" }
-    if d.stuck(it) is .Some(v) { v.reason } else { it.kind.remedy() }
+    if d.stuck(it) is .Some(v) { v.reason } else if d.left_behind(it) { LEFT_BEHIND } else { it.kind.remedy() }
 }
 
 priv fn file_list(a: App, mut v: ui.View<Msg>, w: f32) {
