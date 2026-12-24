@@ -59,7 +59,7 @@ priv fn largest_files(d: Disk, root: u32, matches: bool, large: bool) -> Vec<u32
 
 fn App.restack(mut a: App) {
     a.flow.layers.clear()
-    if !a.flow.open && a.flow.spread == 0.0 { return }
+    if a.listed() || !a.flow.open && a.flow.spread == 0.0 { return }
     let node = a.focus
     for _ in 0..3u64 {
         let tiles: Vec<Cell> = []
@@ -85,7 +85,7 @@ fn App.restack(mut a: App) {
 
 fn App.refresh_flow(mut a: App) {
     if !a.flow.open && a.flow.spread <= 0.0 { return }
-    if !a.reading {
+    if !a.reading && !a.listed() {
         a.flow.files = largest_files(a.disk, a.focus, a.matches_only, a.flow.large)
         if !a.flow.overview && !a.flow.files.contains(a.flow.pinned) { a.flow.pinned = a.flow.files.get(0) ?? NONE }
     }

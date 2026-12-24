@@ -44,8 +44,9 @@ priv const INSTALLED: u8 = 5
 
 fn Shelf.ix(s: Shelf) -> u64 { match s { .Cleanup => 0, .Worktrees => 1, .Threads => 2 } }
 
-/// What a thread takes below the folder on the map, and whether the filters let it through.
-@derive(Copy) pub struct Use { bytes: u64 = 0, touched: u32 = 0, shown: bool = false }
+/// What a thread takes below the folder on the map, in how many folders, and whether the filters let
+/// it through.
+@derive(Copy) pub struct Use { bytes: u64 = 0, folders: u64 = 0, touched: u32 = 0, shown: bool = false }
 
 pub struct Disk {
     /// The folder that was read and the path to show for it.
@@ -464,6 +465,7 @@ priv fn Disk.thread_uses(d: Disk, f: Filters, terms: Vec<str>, scope: u32) -> Ve
         if d.bytes(it.node) == 0 || !d.on_shelf(it, .Threads) || !d.under(it.node, scope) { continue }
         for i in d.workers_of(it.node) {
             uses[i].bytes += d.size_of(it)
+            uses[i].folders += 1
             uses[i].touched = std.num.max(uses[i].touched, it.touched)
         }
     }

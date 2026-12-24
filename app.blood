@@ -259,7 +259,11 @@ fn App.listed(a: App) -> bool { a.lists[a.filters.shelf.ix()] }
 fn App.deep(a: App) -> bool { a.flow.open && !a.listed() }
 
 /// How far the list can scroll, and where it is. A shorter list can end above the place it was at.
-fn App.scroll_end(a: App) -> f32 { std.num.max(a.results.len().to_f32() * ROW_H - (a.map_size().1 - HEAD_H), 0.0) }
+fn App.scroll_end(a: App) -> f32 {
+    let end = a.results.len().to_f32() * ROW_H - (a.map_size().1 - HEAD_H)
+    // Less than a point is nothing to scroll.
+    if end < 1.0 { 0.0 } else { end }
+}
 fn App.scrolled(a: App) -> f32 { std.num.clamp(a.scroll, 0.0, a.scroll_end()) }
 
 /// The rows of the list that are in sight, from the first up to the second.
@@ -430,7 +434,10 @@ pub fn App.act(mut a: App, msg: Msg) {
         .ReviewList => { a.review = !a.review }
         .AsList => { a.lists[a.filters.shelf.ix()] = true; a.hover = .None; a.mouse = .None }
         .ThreeD(on) => {
+            // Behind a list, the 3D map does not follow the filters.
+            let hidden = a.listed()
             a.lists[a.filters.shelf.ix()] = false
+            if hidden { a.refresh_flow() }
             if !a.flow.enabled || on == a.flow.open && !a.flow.replay { return }
             a.flow.open = on
             a.flow.overview = false
@@ -474,7 +481,7 @@ pub fn App.act(mut a: App, msg: Msg) {
         }
         .Show(shelf) => {
             // The list of the tab comes at the end of the scan.
-            if a.reading { a.filters.shelf = shelf; return }
+            if a.reading { a.filters.shelf = shelf; a.picked = .None; return }
             if a.busy || a.filters.shelf == shelf && a.filters.thread.is_none() { return }
             if a.filters.thread.is_some() && shelf == .Threads { a.all_threads(); return }
             a.filters.shelf = shelf
@@ -621,7 +628,7 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.note = ""
             for c in mut a.cells { if c.node == node { c.splash(0.0, 150.0) } }
         }
-        .Locate => { if a.picked is .Some(node) { a.lists[a.filters.shelf.ix()] = false; a.go(a.disk.parent(node)) } }
+        .Locate => { if a.picked is .Some(node) { a.lists[a.filters.shelf.ix()] = false; a.refresh_flow(); a.go(a.disk.parent(node)) } }
         .Drain => {
             let .Some(it) = a.item() else { return }
             if a.busy || a.reading || !a.disk.can_trash(it.node) { return }

@@ -1036,6 +1036,8 @@ test "the panel lists the threads with what each one takes" {
     a.act(.Show(.Worktrees))
     assert a.results.len() == 4 && a.found() == 59_000_000
     a.act(.Show(.Threads))
+    // `own` has a worktree in it. The folder that is gone does not count.
+    assert a.disk.uses[0].folders == 2 && a.disk.uses[1].folders == 1 && a.disk.uses[2].folders == 2 && a.disk.uses[3].folders == 0
     // The largest first. A shared worktree is in the size of both threads, and once in the total.
     assert a.results == [0, 1, 2] && a.found() == 64_000_000
     let uses: view Vec<Use> = a.disk.uses
@@ -1145,8 +1147,9 @@ test "Cleanup finds the packages of a project by the thread it was made for" {
 test "a tab that is chosen during the scan has its list at the end" {
     let a = App { place: "/x", disk: Disk.new("/x", 40 * 86400), reading: true, busy: true }
     a.resize(900.0, 640.0)
+    a.picked = .Some(0)
     a.act(.Show(.Threads))
-    assert a.filters.shelf == .Threads && a.listed() && !a.matches_only && a.results.is_empty()
+    assert a.filters.shelf == .Threads && a.listed() && !a.matches_only && a.results.is_empty() && a.picked.is_none()
     let done = three_threads()
     a.disk = done.disk.unread()
     a.disk.threads = done.disk.threads.clone()
@@ -1230,9 +1233,17 @@ test "what is safe can come first, and a view stays with its tab" {
     a.act(.Show(.Threads))
     a.flow.enabled = true
     a.act(.ThreeD(true))
-    assert a.deep()
+    assert a.deep() && !a.flow.layers.is_empty()
     a.act(.Show(.Cleanup))
-    assert a.listed() && !a.deep()
+    // The 3D map waits behind the list, and follows the filters again when it is back.
+    assert a.listed() && !a.deep() && a.flow.layers.is_empty()
+    a.act(.Show(.Threads))
+    a.act(.AsList)
+    a.act(.Search("nothing"))
+    a.act(.Search(""))
+    assert a.flow.layers.is_empty()
+    a.act(.ThreeD(true))
+    assert a.deep() && !a.flow.layers.is_empty()
     a.act(.Show(.Worktrees))
     a.act(.Pick(5))
     a.act(.Locate)
@@ -1340,6 +1351,7 @@ test "a worktree that the filters leave out is not in the total of the one aroun
     a.grew(false)
     a.act(.Show(.Worktrees))
     assert a.results.len() == 2 && a.found() == 1_300_000_000 && a.matches_only
+    a.act(.ThreeD(false))
     a.flow.open = true
     a.refresh_flow()
     assert a.flow.files == [3]

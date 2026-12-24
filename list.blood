@@ -131,7 +131,7 @@ priv fn thread_row(a: App, mut v: ui.View<Msg>, c: Columns, w: f32, row: u32) {
     let use = a.disk.uses[row.to_u64()]
     let link = thread_link(t.machine, t.owner.id)
     list_row(mut v, "thread$row", w, false, .Choose(row)) { mut v =>
-        let folders = if t.folders.len() == 1 { "1 folder" } else { "${count_text(t.folders.len())} folders" }
+        let folders = if use.folders == 1 { "1 folder" } else { "${count_text(use.folders)} folders" }
         names(mut v, if link == "" { c.name } else { c.name - 28.0 - COLUMN_GAP }, t.owner.title, if t.owner.project == "" { folders } else { "${t.owner.project}  ·  $folders" }, .Middle)
         if link != "" { thread_button(mut v, link) }
         cell(mut v, "state", c.about, t.owner.state.title(), if t.owner.state.finished() { 0.6 } else { 0.92 }, false)
