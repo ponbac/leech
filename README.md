@@ -56,12 +56,13 @@ Worktrees and individual large files are for inspection only. Run Git checks onl
 
 ## Command line
 
-`leech report` and `leech worktrees` print what the window shows, for a terminal, a script or a coding agent. They only read: they print the command that frees the space and never run it.
+`leech report`, `leech worktrees` and `leech threads` print what the window shows, for a terminal, a script or a coding agent. They only read: they print the command that frees the space and never run it.
 
 ```sh
 leech report ~/dev                 # what takes the space, and what can go
 leech report / --json --min-size 1G
 leech worktrees ~/dev --online     # which Git worktrees can go
+leech threads                      # the threads of T3 Code, and which of them can be cleared
 ```
 
 Every item has one of three levels:
@@ -70,11 +71,23 @@ Every item has one of three levels:
 - **review**: probably worth removing, after a look. The reason says what to check. Virtual environments, .NET `bin`, the shared caches of apps, Go and package managers, AI models and `/tmp` are here.
 - **keep**: Git tracks files in it, or it holds something that exists nowhere else.
 
-A worktree is safe only with `--online`, when GitHub has a merged pull request for exactly its commit. It must also have no local changes, no ignored files other than known build output and no other checkout in it, and nothing in it changed in the last day. A worktree inside another one counts in both.
+A worktree is safe with `--online`, when GitHub has a merged pull request for exactly its commit, or when its T3 thread is finished (see below). It must also have no local changes, no ignored files other than known build output and no other checkout in it, and nothing in it changed in the last day. A worktree inside another one counts on its own, and its size is not part of the other one.
 
 A file with several hard links, as pnpm makes them, counts once, for the folder where Leech finds it first. The space comes back when the last link is gone, so removing one of several worktrees can free less than its size.
 
-`--json` prints one object with `schema: 1`. Sizes are bytes, `level` is `safe`, `review` or `keep`, and `kind` keeps its name between versions while `label` is for people. `totals` adds up `items` before `--limit` and `--level`. `docker` holds Docker's own numbers and is not part of `totals`. The exit code is 0, 1 when the folder cannot be read or 2 for wrong arguments.
+`--json` prints one object with `schema: 1`. Sizes are bytes, `level` is `safe`, `review` or `keep`, and `kind` keeps its name between versions while `label` is for people. `totals` adds up `items` before `--limit` and `--level`. `docker` holds Docker's own numbers and is not part of `totals`. `leech threads` has a `thread` for every group of worktrees, or `null` for those that no thread uses, and `states` adds them up. The exit code is 0, 1 when the folder cannot be read or 2 for wrong arguments.
+
+### Threads of T3 Code
+
+`leech threads` lists the threads of [T3 Code](https://t3.codes) by state, with the space that each one takes. The folders of subagents count for the thread that started them. `--find TEXT` shows the folders of the threads with that text in the title, project or id, with the commands. A folder that is not in a linked worktree, such as the one that T3 makes for a thread without a project, is always to keep.
+
+The state of the thread also decides about its worktrees, here, in `leech worktrees` and in the window:
+
+- **running**: keep.
+- **open** or **snoozed**: never better than review.
+- **settled**, **archived** or **deleted**: safe when a local branch has the commit, because the branch stays when the worktree goes. No pull request is needed. All other conditions for a worktree still count, and one with an open pull request stays.
+
+Leech reads this from T3's database with `sqlite3` and never writes to it. The format is private to T3, so an update of T3 can break this part. Leech then says that it cannot read the threads, and calls no worktree safe.
 
 ## Another machine
 
