@@ -241,13 +241,14 @@ pub fn Disk.finish(mut d: Disk) {
     d.measure(Filters {}, 0)
 }
 
-/// The linked worktrees, and the other folders that threads work in.
+/// The linked worktrees, and the other folders that threads work in. The root can be a part of one.
 priv fn Disk.work_folders(d: Disk) -> Vec<u32> {
     let out = d.trees.clone()
+    let root = short_name(d.root)
     let seen = std.Set.new<u32>()
     for t in d.threads {
         for f in t.folders {
-            let .Some(node) = d.find(f) else { continue }
+            let .Some(node) = (if within(root, f) { Option.Some(0u32) } else { d.find(f) }) else { continue }
             let role = d.nodes[node.to_u64()].role
             if d.is_dir(node) && role != INSTALLED && role != UNSEEN && !d.in_tree(node) && seen.insert(node) { out.push(node) }
         }
@@ -313,23 +314,22 @@ pub fn Disk.measure(mut d: Disk, f: Filters, scope: u32) {
     for ix in 0..d.items.len() {
         let it = d.items[ix]
         d.items[ix].matched = false
-        let bytes = d.bytes(it.node)
-        if it.gone || bytes == 0 || !d.on_shelf(it, f.shelf) || !d.under(it.node, scope) { continue }
+        if it.gone || d.bytes(it.node) == 0 || !d.on_shelf(it, f.shelf) || !d.under(it.node, scope) { continue }
+        let bytes = d.size_of(it)
         let row = it.kind.ix()
         if f.shelf == .Threads {
             // The most active thread decides, as it does about the verdict.
             let .Some(w) = d.lead(it.node, f.thread) else { continue }
             row = d.threads[w].owner.state.ix()
         } else {
-            if d.size_of(it) < MIN_BYTES[f.size] || it.age_days(d.now) < AGES[f.age] { continue }
+            if bytes < MIN_BYTES[f.size] || it.age_days(d.now) < AGES[f.age] { continue }
             if !has_all("${d.below(it.node)} ${it.kind.label()}", terms) { continue }
             d.sums[row].count += 1
         }
-        d.sums[row].bytes += d.size_of(it)
+        d.sums[row].bytes += bytes
         if f.categories != 0 && !f.selects(row) && !d.works_for_selected(it.node, f) { continue }
         d.items[ix].matched = true
-        // The size order puts a containing worktree ahead of its children, and its red covers theirs.
-        if f.shelf != .Cleanup && d.covered(it.node) { continue }
+        // A worktree in another one adds its own bytes to it, so nothing counts twice.
         let i = it.node.to_u64()
         loop {
             d.nodes[i].bloat += bytes
@@ -344,13 +344,6 @@ pub fn Disk.measure(mut d: Disk, f: Filters, scope: u32) {
         if d.uses[i].shown { d.sums[row].count += 1 }
         if f.categories != 0 && !f.selects(row) { d.uses[i].shown = false }
     }
-}
-
-/// Whether something around `node`, or `node` itself, is marked as a whole already.
-fn Disk.covered(d: Disk, node: u32) -> bool {
-    let at = node
-    while d.bloat(at) != d.bytes(at) { if at == 0 { return false }; at = d.parent(at) }
-    true
 }
 
 /// The bytes of each of `places`. One inside another counts on its own, not for the one around it.

@@ -1125,6 +1125,37 @@ test "a folder is in the list by its own size, without the worktrees in it" {
     assert nodes == [1, 2, 0, 3, 5]
 }
 
+test "a folder in the folder of a thread belongs to that thread" {
+    let a = with_threads([thread("a", .Settled, ["/", "/x/two"], []), thread("b", .Open, ["/y"], [])])
+    a.act(.Show(.Threads))
+    assert a.disk.workers_of(0) == [0] && a.disk.uses[0].bytes == 69_000_000 && a.disk.uses[1].bytes == 0
+}
+
+test "a worktree that the filters leave out is not in the total of the one around it" {
+    // The largest file is in `inner`, which is in `outer`.
+    let d = Disk.new("/x", 40 * 86400)
+    d.merge(named(0, [("outer", 1)], 0))
+    let outer = named(1, [("inner", 2)], GIT | LINKED)
+    outer.listed[0].loose = 1_000_000_000
+    d.merge(move outer)
+    let inner = Batch.new()
+    inner.add_kid(3, std.bytes.of_str("film").view_of(), false, 300_000_000, 0)
+    inner.listed.push(Listed { id: 2, loose: 0, files: 1, newest: 0, marks: GIT | LINKED, kids_at: 0, kids_end: 1, links_at: 0 })
+    d.merge(move inner)
+    let a = App { place: "/x", disk: move d }
+    a.resize(1440.0, 900.0)
+    a.grew(false)
+    a.act(.Show(.Worktrees))
+    assert a.results.len() == 2 && a.found() == 1_300_000_000 && a.matches_only
+    a.flow.open = true
+    a.refresh_flow()
+    assert a.flow.files == [3]
+    a.act(.Size(3))
+    assert a.results.len() == 1 && a.found() == 1_000_000_000 && a.disk.sums[Kind.Tree.ix()].bytes == a.found()
+    assert a.cells.len() == 1 && a.cells[0].node == 1 && a.cells[0].bytes == a.found()
+    assert a.flow.files.is_empty()
+}
+
 test "all worktrees in the list are checked in turns" {
     let a = three_threads()
     a.act(.Show(.Threads))

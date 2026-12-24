@@ -44,7 +44,8 @@ priv fn largest_files(d: Disk, root: u32, matches: bool, large: bool) -> Vec<u32
         if d.is_dir(n) {
             let child = d.nodes[n.to_u64()].first
             while child != NONE {
-                if d.bytes(child) >= min_bytes { pending.push(child) }
+                // A worktree in another one is in `pending` when it matches.
+                if d.bytes(child) >= min_bytes && !(matches && d.own.contains(child)) { pending.push(child) }
                 child = d.nodes[child.to_u64()].next
             }
         } else {
