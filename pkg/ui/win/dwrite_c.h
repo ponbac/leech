@@ -161,6 +161,8 @@ typedef struct IDWriteTextAnalysisSource IDWriteTextAnalysisSource;
 typedef struct IDWriteTextAnalysisSink  IDWriteTextAnalysisSink;
 typedef struct IDWriteTextAnalyzer      IDWriteTextAnalyzer;
 typedef struct IDWriteFactory3          IDWriteFactory3;
+typedef struct IDWriteFactory5          IDWriteFactory5;
+typedef struct IDWriteInMemoryFontFileLoader IDWriteInMemoryFontFileLoader;
 
 typedef struct DWRITE_GLYPH_RUN {
     IDWriteFontFace           *fontFace;
@@ -179,6 +181,9 @@ _Static_assert(offsetof(DWRITE_GLYPH_RUN, isSideways) == 40, "DWRITE_GLYPH_RUN.i
 // IIDs (exact values from Windows SDK dwrite*.h).
 static const GUID UI_IID_IDWriteFactory3 = {
     0x9A1B41C3, 0xD3BB, 0x466A, { 0x87, 0xFC, 0xFE, 0x67, 0x55, 0x6A, 0x3B, 0x65 }
+};
+static const GUID UI_IID_IDWriteFactory5 = {
+    0x958DB99A, 0xBE2A, 0x4F09, { 0xAF, 0x7D, 0x65, 0x18, 0x98, 0x03, 0xD1, 0xD3 }
 };
 static const GUID UI_IID_IDWriteFontSetBuilder1 = {
     0x3FF7715F, 0x3CDC, 0x4DC6, { 0x9B, 0x72, 0xEC, 0x56, 0x21, 0xDC, 0xCA, 0xFD }
@@ -371,8 +376,8 @@ typedef struct IDWriteFactory3Vtbl {
     void   *slot10_CreateRenderingParams;                                                              // 10
     void   *slot11_CreateMonitorRenderingParams;                                                       // 11
     void   *slot12_CreateCustomRenderingParams;                                                        // 12
-    void   *slot13_RegisterFontFileLoader;                                                             // 13
-    void   *slot14_UnregisterFontFileLoader;                                                           // 14
+    HRESULT (STDMETHODCALLTYPE *RegisterFontFileLoader)(IDWriteFactory3 *This, IDWriteInMemoryFontFileLoader *loader); // 13
+    HRESULT (STDMETHODCALLTYPE *UnregisterFontFileLoader)(IDWriteFactory3 *This, IDWriteInMemoryFontFileLoader *loader); // 14
     void   *slot15_CreateTextFormat;                                                                   // 15
     void   *slot16_CreateTypography;                                                                   // 16
     void   *slot17_GetGdiInterop;                                                                      // 17
@@ -403,6 +408,24 @@ typedef struct IDWriteFactory3Vtbl {
     HRESULT (STDMETHODCALLTYPE *CreateFontCollectionFromFontSet)(IDWriteFactory3 *This, IDWriteFontSet *set, IDWriteFontCollection1 **out); // 37
 } IDWriteFactory3Vtbl;
 struct IDWriteFactory3 { const IDWriteFactory3Vtbl *lpVtbl; };
+
+// IDWriteFactory5 (Windows 10 1703): only what makes a font of bytes in memory.
+typedef struct IDWriteFactory5Vtbl {
+    DW_IUNKNOWN_VTBL(IDWriteFactory5);
+    void   *slots03_43[41];
+    HRESULT (STDMETHODCALLTYPE *CreateInMemoryFontFileLoader)(IDWriteFactory5 *This, IDWriteInMemoryFontFileLoader **out); // 44
+} IDWriteFactory5Vtbl;
+struct IDWriteFactory5 { const IDWriteFactory5Vtbl *lpVtbl; };
+
+typedef struct IDWriteInMemoryFontFileLoaderVtbl {
+    DW_IUNKNOWN_VTBL(IDWriteInMemoryFontFileLoader);
+    void   *slot03_CreateStreamFromKey;                                                                // 3
+    HRESULT (STDMETHODCALLTYPE *CreateInMemoryFontFileReference)(
+        IDWriteInMemoryFontFileLoader *This, IDWriteFactory3 *factory, const void *data, UINT32 len,
+        IUnknown *owner, IDWriteFontFile **out
+    );                                                                                                 // 4
+} IDWriteInMemoryFontFileLoaderVtbl;
+struct IDWriteInMemoryFontFileLoader { const IDWriteInMemoryFontFileLoaderVtbl *lpVtbl; };
 
 // Exported by dwrite.lib.
 HRESULT WINAPI DWriteCreateFactory(DWRITE_FACTORY_TYPE factoryType, REFIID iid, IUnknown **factory);

@@ -93,6 +93,7 @@ void           ui_text_destroy(UiText *t);
 void           ui_text_set_scale(UiText *t, float scale);
 void           ui_text_begin_frame(UiText *t);
 bool           ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+bool     ui_text_register_face_data(UiText *t, uint32_t face, const uint8_t *data, uint64_t len, uint32_t weight);
 bool           ui_text_has_icon_face(const UiText *t);
 uint32_t       ui_text_shape(
     UiText *t,
@@ -263,6 +264,9 @@ bool     ui_win_clipboard_set_utf8(uint64_t host, const uint8_t *utf8, uint64_t 
 uint64_t ui_win_clipboard_get_utf8(uint64_t host, uint8_t *out, uint64_t out_cap);
 // Same contract as blood_mac_register_material, with HLSL. Returns slot, or 0 when it does not compile.
 uint32_t blood_win_register_material(uint64_t host, uint32_t slot, const char *hlsl, uint64_t hlsl_len, const char *fn, uint64_t fn_len);
+// Draws `face` with the font file in `data`, which is copied. Unlike blood_ui_font this can also replace
+// a face of the system, such as 0 (regular). Returns 0 and keeps the old face when it is not a font.
+uint32_t blood_win_register_font(uint64_t host, uint32_t face, uint32_t weight, const uint8_t *data, uint64_t len);
 // Returns D3D12 debug info-queue error count for a live window host (0 when debug layer inactive).
 uint64_t ui_win_debug_error_count(uint64_t host);
 // Creates an AddRef'd IRawElementProviderSimple* for a live host's UIA root (caller must Release).

@@ -119,6 +119,7 @@ struct UiText {
     IDWriteFontCollection *sys_col;
     IDWriteTextAnalyzer   *analyzer;
     IDWriteFontFallback   *fallback;
+    IDWriteInMemoryFontFileLoader *memory_fonts; // NULL until the first font from memory
     float                  scale;
     FaceSlot               slots[UI_FACE_SLOTS];
     uint32_t               slot_rev[UI_FACE_SLOTS];
@@ -488,14 +489,10 @@ static bool resolve_family_in_collection(
     return true;
 }
 
-static bool resolve_font_file(UiText *t, const WCHAR *wpath, DWRITE_FONT_WEIGHT weight, FaceSlot *out) {
-    if (!t || !t->factory || !wpath || wpath[0] == 0) return false;
-    IDWriteFontFile *ffile = NULL;
-    HRESULT hr = t->factory->lpVtbl->CreateFontFileReference(t->factory, wpath, NULL, &ffile);
-    if (FAILED(hr) || !ffile) return false;
-
+// Takes over `ffile`.
+static bool resolve_font_file(UiText *t, IDWriteFontFile *ffile, DWRITE_FONT_WEIGHT weight, FaceSlot *out) {
     IDWriteFontSetBuilder *b0 = NULL;
-    hr = t->factory->lpVtbl->CreateFontSetBuilder(t->factory, &b0);
+    HRESULT hr = t->factory->lpVtbl->CreateFontSetBuilder(t->factory, &b0);
     if (FAILED(hr) || !b0) { DW_RELEASE(ffile); return false; }
 
     IDWriteFontSetBuilder1 *b1 = NULL;
@@ -650,6 +647,8 @@ void ui_text_destroy(UiText *t) {
         if (t->slots[i].set) drop_slot(&t->slots[i]);
     }
     clear_face_cache(t);
+    if (t->memory_fonts) (void)t->factory->lpVtbl->UnregisterFontFileLoader(t->factory, t->memory_fonts);
+    DW_RELEASE(t->memory_fonts);
     DW_RELEASE(t->fallback);
     DW_RELEASE(t->analyzer);
     DW_RELEASE(t->sys_col);
@@ -726,7 +725,9 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
     memset(&found, 0, sizeof(found));
     bool ok = false;
     if (spec_is_file_path(spec, spec_len)) {
-        ok = resolve_font_file(t, wspec, dw_w, &found);
+        IDWriteFontFile *ffile = NULL;
+        ok = SUCCEEDED(t->factory->lpVtbl->CreateFontFileReference(t->factory, wspec, NULL, &ffile)) && ffile
+            && resolve_font_file(t, ffile, dw_w, &found);
     } else {
         ok = resolve_family_in_collection(t, t->sys_col, wspec, dw_w, true, &found);
     }
@@ -735,6 +736,33 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
     t->atlas_full = true;
     if (ok) t->slots[face] = found;
     return ok;
+}
+
+static bool ensure_memory_fonts(UiText *t) {
+    if (t->memory_fonts) return true;
+    IDWriteFactory5 *f5 = NULL;
+    IDWriteInMemoryFontFileLoader *loader = NULL;
+    if (FAILED(t->factory->lpVtbl->QueryInterface(t->factory, &UI_IID_IDWriteFactory5, (void **)&f5)) || !f5) return false;
+    HRESULT hr = f5->lpVtbl->CreateInMemoryFontFileLoader(f5, &loader);
+    DW_RELEASE(f5);
+    if (FAILED(hr) || !loader) return false;
+    if (FAILED(t->factory->lpVtbl->RegisterFontFileLoader(t->factory, loader))) { DW_RELEASE(loader); return false; }
+    t->memory_fonts = loader;
+    return true;
+}
+
+bool ui_text_register_face_data(UiText *t, uint32_t face, const uint8_t *data, uint64_t len, uint32_t weight) {
+    if (!t || face >= UI_FACE_SLOTS || !data || len == 0u || len > UINT32_MAX || !ensure_memory_fonts(t)) return false;
+    IDWriteFontFile *ffile = NULL;
+    // Without an owner, DirectWrite copies the bytes.
+    HRESULT hr = t->memory_fonts->lpVtbl->CreateInMemoryFontFileReference(t->memory_fonts, t->factory, data, (UINT32)len, NULL, &ffile);
+    FaceSlot found = {0};
+    if (FAILED(hr) || !ffile || !resolve_font_file(t, ffile, map_weight(weight), &found)) return false;
+    if (t->slots[face].set) drop_slot(&t->slots[face]);
+    t->slot_rev[face]++;
+    t->atlas_full = true;
+    t->slots[face] = found;
+    return true;
 }
 
 // -----------------------------------------------------------------------------
