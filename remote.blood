@@ -13,7 +13,7 @@ priv fn greeting() -> str { "$HELLO$PROTOCOL\n" }
 fn remote_of(word: str) -> Option<(str, str)> {
     let at = try { std.text.find(word, ":")? } catch { NotFound {} => return .None }
     let host = word[0..at].clone()
-    if at < 2 || host.contains("/") || host.starts_with("-") { return .None }
+    if at < 2 || host.contains("/") || host.contains("\\") || host.starts_with("-") { return .None }
     .Some((host, if at + 1 == word.len() { "/" } else { word[at + 1..word.len()].clone() }))
 }
 

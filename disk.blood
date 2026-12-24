@@ -182,7 +182,7 @@ priv fn Disk.add_folder(mut d: Disk, b: Batch, l: Listed) -> bool {
     if l.denied { d.denied += 1 }
     if i != 0 { d.judge(l.id, l.identity) }
     // On Windows a list can end early, and what is missing can be the sign of a repository.
-    else if (l.marks & BARE) == BARE || std.os.target_os() == 2 && l.denied { d.nodes[0].role = SYSTEM }
+    else if (l.marks & BARE) == BARE || d.parts[0].on_windows() && l.denied { d.nodes[0].role = SYSTEM }
     else if (l.marks & GIT) != 0 && d.nodes[0].role == SYSTEM { d.nodes[0].role = PROJECT }
     let role = d.nodes[i].role
     if (l.marks & LINKED) != 0 && role != INSTALLED { d.trees.push(l.id) }
@@ -229,7 +229,7 @@ priv fn Disk.judge(mut d: Disk, node: u32, identity: FolderId) {
         d.owner.insert(node, d.items.len().to_u32())
         d.items.push(Item { node, kind, identity })
         d.sums[kind.ix()].count += 1
-    } else { d.nodes[i].role = if holds_projects_on(d.parts[0].on_windows(), name, d.nodes[i].marks, project) { PROJECT } else { SYSTEM } }
+    } else { d.nodes[i].role = if holds_projects(d.parts[0].on_windows(), name, d.nodes[i].marks, project) { PROJECT } else { SYSTEM } }
 }
 
 /// Counts bytes for a node and everything around it.

@@ -46,7 +46,7 @@ fn place_named(text: str) -> Option<(str, str)> {
     if word.starts_with("/") || word.starts_with("~") || std.os.target_os() == 2 && (names_drive(word) || word.starts_with("\\")) { return .Some(("", word.clone())) }
     if remote_of(word) is .Some(found) { return if found.0.contains(" ") { .None } else { .Some(found) } }
     if word.contains(" ") { return .None }
-    for bad in ["/", ":"] { if word.contains(bad) { return .None } }
+    for bad in ["/", "\\", ":"] { if word.contains(bad) { return .None } }
     // One letter would be a drive of Windows in the file.
     if word.len() < 2 || word.starts_with("-") { .None } else { .Some((word.clone(), "~")) }
 }

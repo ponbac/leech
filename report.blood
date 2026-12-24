@@ -179,7 +179,7 @@ pub fn run_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         }
         .Threads { path, json, online, find, level, limit } => {
             let threads = match read_threads(t3_home()) { .Ok { value } => value, .Err { error } => { std.sys.Stdio.eprintln("leech: $error"); return 1 } }
-            if threads.is_empty() { std.sys.Stdio.eprintln("leech: T3 Code has no threads with a folder of their own in ${t3_home()}"); return 1 }
+            if threads.is_empty() { std.sys.Stdio.eprintln("leech: T3 Code has no threads with a folder of their own in ${as_shown(t3_home())}"); return 1 }
             let .Some(d) = scanned(path ?? t3_home(), threads) else { return 1 }
             let r = thread_report(d, online)
             if find is .Some(text) { r.threads.retain(|u: ThreadUse| -> bool { u.thread is .Some(o) && o.has(text) }) }
@@ -234,7 +234,7 @@ fn report(d: Disk, min: u64, older: u64) -> Report needs { std.sys.Process, std.
     let found = std.tasks.for_n_bounded(picked.len(), CHECKS, |i: u64| -> Found {
         let it = picked[i]
         let path = usual_path(d.path(it.node))
-        Found { path, kind: it.kind.slug(), label: it.kind.label(), bytes: d.bytes(it.node), days: it.age_days(d.now), verdict: judge_item(d, it, path, git_says(short_name(d.path(it.node)))), device: holder(mounts, path) }
+        Found { path: as_shown(path), kind: it.kind.slug(), label: it.kind.label(), bytes: d.bytes(it.node), days: it.age_days(d.now), verdict: judge_item(d, it, path, git_says(path)), device: holder(mounts, path) }
     })
     for f in move found { items.push(move f) }
     items.sort_by { (a: Found, b: Found) -> Ordering => b.bytes.cmp(a.bytes) }
@@ -245,7 +245,7 @@ fn report(d: Disk, min: u64, older: u64) -> Report needs { std.sys.Process, std.
     let trees = Total {}
     for it in d.items { if it.kind == .Tree && d.is_linked(it.node) { trees.count += 1; trees.bytes += d.size_of(it) } }
     Report {
-        schema: SCHEMA, root: usual_path(d.root()), bytes: d.bytes(0), files: d.files, unreadable: d.denied, volumes, totals, items
+        schema: SCHEMA, root: as_shown(usual_path(d.root())), bytes: d.bytes(0), files: d.files, unreadable: d.denied, volumes, totals, items
         folders: d.heavy(), large_files: d.large(min, older, taken), worktrees: trees, docker: docker(d.root(), mut notes), notes
     }
 }
@@ -324,18 +324,17 @@ fn tree_report(d: Disk, online: bool, threads: Result<Vec<Thread>, str>) -> Tree
     let found = std.tasks.for_n_bounded(trees.len(), CHECKS, |i: u64| -> Tree {
         let it = trees[i]
         let path = usual_path(d.path(it.node))
-        let name = short_name(d.path(it.node))
-        let r = review_tree(name)
+        let r = review_tree(path)
         // GitHub cannot change the verdict on the others.
-        if online && (r.local == .Clean || r.local == .Ignored) && r.held == "" && !r.main { r.ask_github(name) }
-        r.ask_threads(threads, name)
+        if online && (r.local == .Clean || r.local == .Ignored) && r.held == "" && !r.main { r.ask_github(path) }
+        r.ask_threads(threads, path)
         let verdict = judge_tree(d, it, path, r)
-        Tree { path, branch: r.branch.clone(), bytes: d.size_of(it), days: it.age_days(d.now), verdict, local: r.local, pushed: r.remote.has_head() || r.pull.state == .Merged, pull_request: r.pull, threads: owners(threads, name) }
+        Tree { path: as_shown(path), branch: r.branch.clone(), bytes: d.size_of(it), days: it.age_days(d.now), verdict, local: r.local, pushed: r.remote.has_head() || r.pull.state == .Merged, pull_request: r.pull, threads: owners(threads, path) }
     })
     let totals = Totals {}
     for t in found { totals.add(t.verdict.level, t.bytes) }
     found.sort_by { (a: Tree, b: Tree) -> Ordering => b.bytes.cmp(a.bytes) }
-    TreeReport { schema: SCHEMA, root: usual_path(d.root()), online, totals, worktrees: found }
+    TreeReport { schema: SCHEMA, root: as_shown(usual_path(d.root())), online, totals, worktrees: found }
 }
 
 priv fn owners(threads: Result<Vec<Thread>, str>, path: str) -> Vec<Owner> {
@@ -459,7 +458,7 @@ priv fn Disk.large(d: Disk, min: u64, older: u64, taken: std.Set<u32>) -> Vec<La
 }
 
 priv fn Disk.large_at(d: Disk, node: u32) -> Large needs { std.sys.Fs } {
-    Large { path: usual_path(d.path(node)), bytes: d.bytes(node), days: days_since(d.nodes[node.to_u64()].newest, d.now) }
+    Large { path: as_shown(usual_path(d.path(node))), bytes: d.bytes(node), days: days_since(d.nodes[node.to_u64()].newest, d.now) }
 }
 
 priv const LEVELS: [Level; 3] = [.Safe, .Review, .Keep]

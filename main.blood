@@ -94,7 +94,6 @@ fn real_root(root: str) -> str needs { std.sys.Fs } {
 
 /// The path that other tools expect for a path on the data volume.
 fn usual_path(path: str) -> str needs { std.sys.Fs } {
-    if std.os.target_os() == 2 { return as_shown(path) }
     if std.os.target_os() != 1 { return path.clone() }
     let data = "/System/Volumes/Data"
     if path == data { return "/" }
@@ -279,7 +278,7 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<st
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
             let open = sh.poll_inputs_with(if moving { 1 } else { 60 }, mut into, mut scene, mut app, ui.OutlineText {}, draw, react)
             if !open { break }
-            if std.mem.replace(mut app.copy_path, .None) is .Some(path) { let _ = sh.clipboard_write(if std.os.target_os() == 1 { usual_path(path) } else { path }) }
+            if std.mem.replace(mut app.copy_path, .None) is .Some(path) { let _ = sh.clipboard_write(usual_path(path)) }
             line.want(app.turns)
             for j in std.mem.replace(mut app.jobs, []) {
                 let r = match j {

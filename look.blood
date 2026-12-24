@@ -427,7 +427,8 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
 fn path_text(a: App, node: u32) -> str {
     let .Some(p) = a.disk.part_of(node) else { return a.disk.name(node) }
     let below = a.disk.below(node)
-    p.on_host(if p.place == "/" && below != "" { below } else { "${p.place}$below" })
+    let place = if below != "" && p.place.ends_with("/") { p.place[0..p.place.len() - 1].clone() } else { p.place.clone() }
+    p.on_host("$place$below")
 }
 
 priv fn panel(a: App, mut v: ui.View<Msg>) {

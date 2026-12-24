@@ -51,7 +51,7 @@ priv fn Task.check(t: Task, t3: str, out: std.sync.Channel<Did>) needs { std.tas
     let threads = read_threads(t3)
     let _ = std.tasks.for_n_bounded(t.asks.len(), CHECKS, |i: u64| -> bool {
         if out.is_closed() { return false }
-        let at = short_name(t.asks[i].path)
+        let at = usual_path(t.asks[i].path)
         let review = review_tree(at)
         if t.asks[i].online { review.ask_github(at) }
         review.ask_threads(threads, at)

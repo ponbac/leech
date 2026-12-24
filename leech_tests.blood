@@ -44,10 +44,10 @@ test "Windows volume usage does not mix logical file lengths with free space" {
 
 test "a node_modules that belongs to an installed program is left alone" {
     assert classify("node_modules", "some.extension-1.2.0", "extensions", 0, PACKAGE, false) is .None
-    assert !holds_projects("Slack.app", 0, true)
-    assert !holds_projects(".vscode", 0, true)
-    assert !holds_projects("node_modules", 0, true)
-    assert holds_projects("agent-1", GIT, false) // a worktree in a hidden folder
+    for windows in [false, true] {
+        for name in ["Slack.app", ".vscode", "node_modules"] { assert !holds_projects(windows, name, 0, true) }
+        assert holds_projects(windows, "agent-1", GIT, false) // a worktree in a hidden folder
+    }
 }
 
 test "download caches are found by where they are" {
@@ -937,7 +937,7 @@ priv fn verdict(name: str, beside: u32, own: u32, git: Git) -> Verdict {
 
 test "only build output that nothing speaks against is safe" {
     let safe = verdict("node_modules", PACKAGE, 0, .Ignored)
-    assert safe.level == .Safe && safe.command == Option.Some(if std.os.target_os() == 2 { "Remove-Item -Recurse -Force -LiteralPath '/x/app/node_modules'" } else { "rm -rf -- '/x/app/node_modules'" })
+    assert safe.level == .Safe && safe.command == Option.Some(if std.os.target_os() == 2 { "Remove-Item -Recurse -Force -LiteralPath '\\x\\app\\node_modules'" } else { "rm -rf -- '/x/app/node_modules'" })
     assert verdict("target", CARGO, 0, .Outside).level == .Safe
     assert verdict("obj", DOTNET, 0, .Ignored).level == .Safe
     let cases: Vec<(Verdict, Level)> = [
@@ -1035,7 +1035,7 @@ priv fn judge(d: Disk, r: Review) -> Verdict {
 test "a worktree is safe only when its commit is merged and no file gets lost" {
     let d = side(0, 0)
     let merged = Review { branch: "side", local: .Ignored, remote: .Upstream, pull: Pull { state: .Merged, number: 12 }, home: "/x/main/.git", ignored: ["node_modules", "app/dist", "app/tsconfig.tsbuildinfo"] }
-    assert judge(d, merged).command == Option.Some("git -C '${as_shown("/x/main/.git")}' worktree remove -- '/x/side'")
+    assert judge(d, merged).command == Option.Some("git -C '${as_shown("/x/main/.git")}' worktree remove -- '${as_shown("/x/side")}'")
     // GitHub deletes the branch of a merged pull request, so the upstream can be gone.
     assert judge(d, Review { remote: .Nowhere, ..merged.clone() }).level == .Safe
     let cases: Vec<(Verdict, Level)> = [
@@ -1062,7 +1062,7 @@ test "the worktree of a finished thread is safe when a branch has its commits" {
     let d = side(0, 0)
     let done = Review { branch: "side", kept_by: ["side"], thread_state: .Some(.Settled), local: .Ignored, remote: .Nowhere, home: "/x/main/.git", ignored: ["node_modules"] }
     let safe = judge(d, done)
-    assert safe.command == Option.Some("git -C '${as_shown("/x/main/.git")}' worktree remove -- '/x/side'")
+    assert safe.command == Option.Some("git -C '${as_shown("/x/main/.git")}' worktree remove -- '${as_shown("/x/side")}'")
     assert safe.reason == "Its thread is settled, and the branch side keeps the commits"
     for state in [Phase.Archived, Phase.Deleted] { assert judge(d, Review { thread_state: .Some(state), ..done.clone() }).level == .Safe }
     let merged = Pull { state: .Merged, number: 12 }
@@ -1715,7 +1715,7 @@ test "sizes on the command line" {
 test "a word with a colon names another machine" {
     assert remote_of("me@dev-1:~/work") == Option.Some(("me@dev-1", "~/work"))
     assert remote_of("dev-1:") == Option.Some(("dev-1", "/"))
-    for word in ["C:/Users", "./a:b", "/x/a:b", "-oProxyCommand=x:/", "work"] { assert remote_of(word) is .None }
+    for word in ["C:/Users", "./a:b", "/x/a:b", "-oProxyCommand=x:/", "work", "\\\\?\\C:\\x"] { assert remote_of(word) is .None }
 }
 
 priv fn sent(b: Batch) -> Vec<u8> {
@@ -1975,6 +1975,8 @@ test "several machines are one disk with a folder for each" {
     // All of a machine has a path too.
     for p in mut a.disk.parts { p.place = "/" }
     assert path_text(a, 1) == as_shown("/") && path_text(a, 5) == "far:/" && path_text(a, 6) == "far:/cache"
+    a.disk.parts[0].place = "C:/"
+    assert path_text(a, 1) == as_shown("C:/") && path_text(a, 3) == as_shown("C:/cache")
 }
 
 test "a tick shows and hides a machine without a new scan" {

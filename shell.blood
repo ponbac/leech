@@ -30,7 +30,7 @@ fn as_shown(path: str) -> str { if std.os.target_os() == 2 { std.text.replace(pa
 
 /// Whether `word` starts with the letter of a Windows drive: `D:`, `C:\Users` or `C:/Users`.
 fn names_drive(word: str) -> bool {
-    word.len() >= 2 && word.byte(1) == ':' && std.text.is_ascii_alnum(word.byte(0)) && !(word.byte(0) >= '0' && word.byte(0) <= '9')
+    word.len() >= 2 && word.byte(1) == ':' && std.text.is_ascii_alpha(word.byte(0))
         && (word.len() == 2 || word.byte(2) == '/' || word.byte(2) == '\\')
 }
 
@@ -64,16 +64,21 @@ fn plain_windows(real: str) -> str {
     if path.starts_with("//?/UNC/") { "//${path[8..path.len()]}" } else if path.starts_with("//?/") { path[4..path.len()].clone() } else { path }
 }
 
+/// What the shell wants of COM: `APARTMENTTHREADED | DISABLE_OLE1DDE`.
+priv const SHELL_COM: u32 = 6
+
 /// Opens a link in the app that is for it, without a shell that could run a part of it.
 fn open_on_windows(link: str) needs { Shell } {
     if std.os.target_os() != 2 { return }
+    let started = Shell.com_start(0, SHELL_COM) >= 0
+    defer { if started { Shell.com_end() } }
     let _ = Shell.open(0, 0, std.sys.utf8_to_utf16_nul(link).view_of(), 0, 0, 1)
 }
 
 /// Opens File Explorer with the file or folder at `path` selected.
 fn select_on_windows(path: str) needs { Shell } {
     if std.os.target_os() != 2 { return }
-    let started = Shell.com_start(0, 2) >= 0
+    let started = Shell.com_start(0, SHELL_COM) >= 0
     defer { if started { Shell.com_end() } }
     let item = Shell.item(std.sys.utf8_to_utf16_nul(as_shown(path)).view_of())
     if item == 0 { return }
@@ -87,6 +92,7 @@ fn windows_folder(name: str) -> str needs { Shell } {
     if std.os.target_os() != 2 { return "" }
     let value = Vec.filled<u16>(32768, 0u16)
     let len = { let out: [u16] = value.items.slice_mut(0, 32768); Shell.variable(std.sys.utf8_to_utf16_nul(name).view_of(), mut out, 32768) }
+    if len >= 32768 { return "" }
     with_slashes(std.utf16.utf16_to_utf8_lossy(value.view_of()[0..len.to_u64()]))
 }
 
@@ -111,9 +117,9 @@ fn windows_places(name: str) -> Vec<(str, str)> {
     }
 }
 
-/// One word of a command that a person can paste: into PowerShell on Windows, else into `sh`. PowerShell
+/// A path in a command that a person can paste: into PowerShell on Windows, else into `sh`. PowerShell
 /// also ends a text at a typographic quote.
-fn quoted(path: str) -> str { if std.os.target_os() == 2 { powershell_quote(path) } else { std.os.shell_quote(path) } }
+fn quoted(path: str) -> str { if std.os.target_os() == 2 { powershell_quote(as_shown(path)) } else { std.os.shell_quote(path) } }
 
 fn powershell_quote(path: str) -> str {
     let out = path.clone()
