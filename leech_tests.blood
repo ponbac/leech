@@ -691,6 +691,11 @@ test "a folder that is mounted twice is read once" {
     // The scan does not get to a disk below a mount that it skips, so the other mount counts.
     let usb = "60 44 0:25 / /run rw - tmpfs run rw\n61 60 252:2 / /run/media/data rw - xfs /dev/mapper/data rw\n"
     assert mounted("$ext$usb$bind", "/") == "/ /srv/work"
+    // Nor to a disk below the second view of a folder, unless that disk is mounted elsewhere too.
+    let view = "52 44 8:1 /home/me /mnt/view rw - ext4 /dev/sda1 rw\n53 52 252:2 / /mnt/view/data rw - xfs /dev/mapper/data rw\n"
+    assert mounted("$ext$view", "/") == "/"
+    assert mounted("$ext$view$data", "/") == "/ /data"
+    assert mounted("$ext$view", "/mnt/view") == "/mnt/view /mnt/view/data"
     // The later mount at a path hides the earlier one.
     let all = mounts_of("${data}60 51 8:9 / /data rw - ext4 /dev/sdb1 rw\n")
     assert all.len() == 1 && all[0].source == "/dev/sdb1"

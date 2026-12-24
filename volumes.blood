@@ -62,22 +62,37 @@ pub fn disks_under(all: Vec<Mount>, root: str) -> Vec<Mount> {
         seen[0].folder = std.path.normalize("${seen[0].folder}/$below")
     }
     let below: Vec<Mount> = []
-    for m in all { if m.path != root && within(m.path, root) && DISKS.contains(m.kind) && !hidden(all, root, m) { below.push(m.clone()) } }
+    for m in all { if m.path != root && within(m.path, root) && DISKS.contains(m.kind) { below.push(m.clone()) } }
     below.sort_by { (a: Mount, b: Mount) -> Ordering => a.folder.len().cmp(b.folder.len()) }
-    for m in move below {
-        let twice = for s in seen { if s.device == m.device && s.subvolume == m.subvolume && (within(m.folder, s.folder) || within(s.folder, m.folder)) { break true } } else { false }
+    loop {
+        let found = shown_once(seen, below)
+        let .Some(lost) = behind(all, root, found) else { for m in move found { out.push(move m) }; return out }
+        // The same disk can be mounted at another path that the scan does reach.
+        below.retain(|m: Mount| -> bool { m.path != lost })
+        continue()
+    }
+}
+
+/// The mounts of `below` that show something new, after what `seen` shows.
+priv fn shown_once(seen: Vec<Mount>, below: Vec<Mount>) -> Vec<Mount> {
+    let shown = seen.clone()
+    let out: Vec<Mount> = []
+    for m in below {
+        let twice = for s in shown { if s.device == m.device && s.subvolume == m.subvolume && (within(m.folder, s.folder) || within(s.folder, m.folder)) { break true } } else { false }
         if twice { continue }
-        seen.push(m.clone())
-        out.push(move m)
+        shown.push(m.clone())
+        out.push(m.clone())
     }
     out
 }
 
-/// Whether the way from `root` to `m` leads through a mount that the scan does not enter, such as
-/// a USB disk below `/run`.
-priv fn hidden(all: Vec<Mount>, root: str, m: Mount) -> bool {
-    for p in all { if p.path != root && p.path != m.path && within(p.path, root) && within(m.path, p.path) && !DISKS.contains(p.kind) { return true } }
-    false
+/// One of `found` that the scan cannot reach, because the way from `root` leads through a mount
+/// that it does not enter: a USB disk below `/run`, or a disk below a folder that is visible twice.
+priv fn behind(all: Vec<Mount>, root: str, found: Vec<Mount>) -> Option<str> {
+    let enter = std.Set.new<str>()
+    for m in found { let _ = enter.insert(m.path.clone()) }
+    for m in found { for p in all { if p.path != root && within(p.path, root) && within(m.path, p.path) && !enter.contains(p.path) { return .Some(m.path.clone()) } } }
+    .None
 }
 
 /// One of the mounts that share their free space. Datasets of a ZFS pool and subvolumes of a btrfs
