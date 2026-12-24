@@ -431,7 +431,8 @@ priv fn Disk.in_tree(d: Disk, node: u32) -> bool {
 
 /// The node of an absolute path, when the scan has it.
 fn Disk.find(d: Disk, path: str) -> Option<u32> {
-    if within(path, d.root) { d.find_from(0, path[(if d.root == "/" { 0 } else { d.root.len() })..path.len()].clone()) } else { .None }
+    let name = name_in(d.root, path)
+    if within(name, d.root) { d.find_from(0, name[(if d.root == "/" { 0 } else { d.root.len() })..name.len()].clone()) } else { .None }
 }
 
 /// The node at `path` below the folder `node`.

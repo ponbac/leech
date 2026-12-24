@@ -923,6 +923,14 @@ test "the most active thread decides about a shared worktree" {
 
 priv fn thread(id: str, state: Phase, folders: Vec<str>, pulls: Vec<OpenPull>) -> Thread { Thread { owner: Owner { id: id.clone(), title: "", project: "", state }, folders: folders.clone(), roots: [], pulls: pulls.clone() } }
 
+test "a path is found in a scan of a whole Mac" {
+    let d = Disk.new("/System/Volumes/Data", 0)
+    d.merge(one(0, 1, 5_000_000))
+    let name = d.name(1)
+    assert d.find("/$name") == Option.Some(1) && d.find("/System/Volumes/Data/$name") == Option.Some(1) && d.find("/") == Option.Some(0)
+    assert d.find("/$name/none").is_none()
+}
+
 test "threads come from the database of T3 with the folders of their subagents" {
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("leecht3")?
