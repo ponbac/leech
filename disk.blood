@@ -1,6 +1,9 @@
 /// The tree of a disk with its bloat marked, complete or still growing.
 namespace leech
 
+/// What a folder was when a scan found it. The time is that of its last own change.
+@derive(Copy, Eq, std.Json, bind.Pack) pub struct FolderId { device: u64 = 0, ino: u64 = 0, seconds: u32 = 0, nanos: u32 = 0 }
+
 @derive(Copy) pub struct Node {
     /// Bytes in and below the node.
     bytes: u64 = 0
@@ -11,8 +14,8 @@ namespace leech
     next: u32 = NONE
     name_at: u32 = 0
     newest: u32 = 0
+    marks: u32 = 0
     name_len: u16 = 0
-    marks: u16 = 0
     role: u8 = UNSEEN
     dir: bool = false
 }
@@ -28,6 +31,7 @@ priv const INSTALLED: u8 = 5
 
 /// One folder that can go.
 @derive(Copy) pub struct Item {
+    identity: FolderId = FolderId {}
     node: u32
     kind: Kind
     /// Unix seconds of the last change to the project around it, or to the folder itself if that is
@@ -99,7 +103,8 @@ pub fn Disk.new(root: str, now: u32) -> Disk { Disk.of(Source { host: "", root: 
 
 /// The disk of a folder before anything was read.
 fn Disk.of(move p: Source, now: u32) -> Disk {
-    let role = if p.linux && linux_system(p.root) { INSTALLED } else if p.root.contains("/.") || p.root.contains("/Library") { SYSTEM } else { PROJECT }
+    let project = if std.os.target_os() == 2 && p.host == "" { windows_project_root(p.root) } else { !p.root.contains("/.") && !p.root.contains("/Library") }
+    let role = if p.linux && linux_system(p.root) { INSTALLED } else if project { PROJECT } else { SYSTEM }
     Disk { parts: [move p], nodes: [Node { dir: true, role }], names: std.bytes.Bytes.new(), now }
 }
 
@@ -168,11 +173,13 @@ pub fn Disk.merge(mut d: Disk, move b: Batch) {
 priv fn Disk.add_folder(mut d: Disk, b: Batch, l: Listed) -> bool {
     let i = l.id.to_u64()
     if i >= d.nodes.len() || d.nodes[i].role == UNSEEN { return false }
-    d.nodes[i].marks = l.marks | (if l.denied { DENIED } else { 0 })
+    d.nodes[i].marks = l.marks | (if l.denied { DENIED } else { 0 }) | (if (l.marks & BARE) == BARE { GIT } else { 0 })
     d.nodes[i].newest = std.num.max(d.nodes[i].newest, l.newest)
     d.files += l.files.to_u64()
     if l.denied { d.denied += 1 }
-    if i != 0 { d.judge(l.id) } else if (l.marks & GIT) != 0 && d.nodes[0].role == SYSTEM { d.nodes[0].role = PROJECT }
+    if i != 0 { d.judge(l.id, l.identity) }
+    else if (l.marks & BARE) == BARE { d.nodes[0].role = SYSTEM }
+    else if (l.marks & GIT) != 0 && d.nodes[0].role == SYSTEM { d.nodes[0].role = PROJECT }
     let role = d.nodes[i].role
     if (l.marks & LINKED) != 0 && role != INSTALLED { d.trees.push(l.id) }
     let inside = role == BLOAT || role == INSIDE
@@ -199,13 +206,15 @@ priv fn Disk.add_folder(mut d: Disk, b: Batch, l: Listed) -> bool {
 }
 
 /// Decides what a folder is, now that the names in it are known.
-priv fn Disk.judge(mut d: Disk, node: u32) {
+priv fn Disk.judge(mut d: Disk, node: u32, identity: FolderId) {
     let i = node.to_u64()
     if d.nodes[i].role == INSIDE { return }
     let p = d.nodes[i].parent
     // Some systems keep the home folders in /var/home.
     let homes = d.nodes[p.to_u64()].role == INSTALLED && d.name(node) == "home" && d.path(node) == "/var/home"
     if !homes && (d.nodes[p.to_u64()].role == INSTALLED || p == 0 && d.parts[0].linux && d.parts[0].root == "/" && linux_system("/${d.name(node)}")) { d.nodes[i].role = INSTALLED; return }
+    // Git metadata is never a project directory to clean inside.
+    if (d.nodes[i].marks & BARE) == BARE { d.nodes[i].role = SYSTEM; return }
     // A real checkout may itself be named target, .next, or node_modules.
     if (d.nodes[i].marks & GIT) != 0 { d.nodes[i].role = PROJECT; return }
     let project = homes || d.nodes[p.to_u64()].role == PROJECT
@@ -214,7 +223,7 @@ priv fn Disk.judge(mut d: Disk, node: u32) {
     if classify(name, d.name(p), grand, d.nodes[i].marks, d.nodes[p.to_u64()].marks, project) is .Some(kind) {
         d.nodes[i].role = BLOAT
         d.owner.insert(node, d.items.len().to_u32())
-        d.items.push(Item { node, kind })
+        d.items.push(Item { node, kind, identity })
         d.sums[kind.ix()].count += 1
     } else { d.nodes[i].role = if holds_projects(name, d.nodes[i].marks, project) { PROJECT } else { SYSTEM } }
 }
@@ -250,7 +259,10 @@ pub fn Disk.finish(mut d: Disk) {
         let i = n - k
         let above = d.nodes[i].parent.to_u64()
         let held = d.nodes[i].marks
-        d.nodes[above].marks = d.nodes[above].marks | (held & (DENIED | MOUNT | NESTED_GIT | VENV)) | (if (held & GIT) != 0 { NESTED_GIT } else { 0 })
+        let up = held & (DENIED | MOUNT | OFFLINE | VENV)
+        // What Git keeps in `.git` belongs to the checkout around it.
+        if (held & (GIT | NESTED_GIT)) != 0 && !ascii_name(d.name_bytes(i.to_u32()), ".git") { up = up | NESTED_GIT }
+        d.nodes[above].marks = d.nodes[above].marks | up
         if d.nodes[i].role == BLOAT || d.nodes[i].role == UNSEEN { continue }
         d.nodes[above].newest = std.num.max(d.nodes[above].newest, d.nodes[i].newest)
     }
@@ -551,13 +563,20 @@ pub fn Disk.item_at(d: Disk, node: u32) -> Option<u64> {
     if trees && !d.items[ix].matched || (d.items[ix].kind == .Tree) != trees || d.items[ix].gone { .None } else { .Some(ix) }
 }
 
+priv fn Disk.name_bytes(d: Disk, node: u32) -> [u8] {
+    let n = d.nodes[node.to_u64()]
+    d.names.view_range(n.name_at.to_u64(), n.name_at.to_u64() + n.name_len.to_u64())
+}
+
+/// What the folder was when the scan found it, so that nothing else moves under its name.
+fn Disk.identity_of(d: Disk, node: u32) -> FolderId { if d.item_at(node) is .Some(ix) { d.items[ix].identity } else { FolderId {} } }
+
 pub fn Disk.name(d: Disk, node: u32) -> str {
     if d.is_top(node) {
         let .Some(p) = d.part_of(node) else { return "All machines" }
         return if d.parts.len() > 1 { machine_name(p.host) } else if p.root.ends_with("/") { p.root.clone() } else { last_part(p.root) }
     }
-    let n = d.nodes[node.to_u64()]
-    std.text.from_utf8_lossy(d.names.view_range(n.name_at.to_u64(), n.name_at.to_u64() + n.name_len.to_u64()))
+    std.text.from_utf8_lossy(d.name_bytes(node))
 }
 
 /// What to call a machine.

@@ -49,6 +49,10 @@ priv fn fit<M>(mut v: ui.View<M>, s: str, w: f32, f: ui.Font, cut: Cut) -> str {
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
     let (mw, mh) = a.map_size()
+    if std.os.target_os() == 1 {
+        v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true }, .OpenFolder)
+        v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true, opt: true }, .CopyPath)
+    }
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Up)
     // Most Linux desktops keep the Super key for themselves.
     v.key(ui.KeyIn.Char { ch: 'r' }, if std.os.linux() { ui.Mods { ctrl: true } } else { ui.Mods { cmd: true } }, .Rescan)
@@ -437,6 +441,7 @@ priv fn panel(a: App, mut v: ui.View<Msg>) {
             v.col("numbers", ui.Box { w: .Fixed(inner - drop) }) { mut v =>
                 v.text("lead", lead, font(mut v, 13.0, ui.FACE_MEDIUM, 0.72))
                 v.text("total", size_text(a.shown.to_u64()), font(mut v, if a.shown >= 1.0e11 { 36.0 } else { 41.0 }, SERIF, 1.0))
+                if std.os.target_os() == 2 { v.text("sizeBasis", "Logical size · not space freed", font(mut v, 12.0, ui.FACE_REGULAR, 0.72)) }
             }
             v.stack("drop", ui.Box { w: .Fixed(drop), h: .Fixed(drop * 1.145) }) { mut v =>
                 let share = std.num.clamp(a.shown / std.num.max(1.0, d.bytes(a.focus).to_f64()), 0.0, 1.0)
@@ -553,14 +558,20 @@ priv fn categories(a: App, d: Disk, mut v: ui.View<Msg>, inner: f32) {
     } else { kinds(a, d, mut v, inner) }
 }
 
-/// The disk as one glass tube: what stays, what can go, and what is free.
-priv fn tube(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
-    let used = d.bytes(0).to_f64()
-    let all = if a.whole() && a.space.total > 0 { a.space.total.to_f64() } else { std.num.max(used, 1.0) }
-    let bad = std.num.min(a.shown, used)
-    let taken = if a.whole() && a.space.total > 0 && !a.reading { all - a.space.free.to_f64() } else { used }
+/// The disk as one glass tube: what stays, what can go, and what is free. On Windows, volume capacity
+/// and logical scan totals cannot share a stack.
+priv fn tube_widths(a: App, used: f64, w: f32, windows: bool) -> (f32, f32) {
+    let volume = a.whole() && a.space.total > 0
+    let capacity_only = volume && windows
+    let all = if volume { a.space.total.to_f64() } else { std.num.max(used, 1.0) }
+    let bad = if capacity_only { 0.0 } else { std.num.min(a.shown, used) }
+    let taken = if volume && (capacity_only || !a.reading) { all - a.space.free.to_f64() } else { used }
     let keep = (w.to_f64() * std.num.clamp((taken - bad) / all, 0.0, 1.0)).to_f32()
-    let red = (w.to_f64() * bad / all).to_f32()
+    (keep, (w.to_f64() * bad / all).to_f32())
+}
+
+priv fn tube(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
+    let (keep, red) = tube_widths(a, d.bytes(0).to_f64(), w, std.os.target_os() == 2)
     v.stack("tube", ui.Box { w: .Fixed(w), h: .Fixed(12.0), style: v.style(ui.Style { radius: 6.0, clip_children: true, bg: .Some(ink(SOLID, 1.0)), border_w: 1.0, border: .Some(ink(0x382c2e, 1.0)) }) }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, keep, 12.0), fill: ink(0x6b5a58, 1.0) })
         if red > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(keep, 0.0, red, 12.0), fill: ink(0xf0223c, 1.0) }) }
@@ -807,7 +818,17 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
         v.text("name", fit(mut v, name, w - 36.0, bold, .Middle), font(mut v, 15.0, ui.FACE_SEMIBOLD, 1.0))
         let path = fit(mut v, path_text(a, node), w - 38.0, ui.Font.sized(11.5, ui.FACE_REGULAR), .Front)
         v.text("where", path, font(mut v, 11.5, ui.FACE_REGULAR, 0.68))
-        v.text("size", size_text(if item is .Some(it) { d.size_of(it) } else { d.bytes(node) }), font(mut v, 32.0, SERIF, 1.0))
+        v.row("details", ui.Box { w: .Fixed(w - 34.0), align: .Center, gap: 4.0 }) { mut v =>
+            let size = size_text(if item is .Some(it) { d.size_of(it) } else { d.bytes(node) })
+            let finder = std.os.target_os() == 1
+            let points: f32 = if finder && d.is_dir(node) && v.measure_text(size, ui.Font.sized(32.0, SERIF)) > w - 170.0 { 22.0 } else { 32.0 }
+            v.text("size", size, font(mut v, points, SERIF, 1.0))
+            if finder {
+                v.space()
+                if d.is_dir(node) && !d.is_remote(node) { v.button_box("open", "Open", .Fixed(48.0), .Fixed(26.0), plain, .OpenFolder) }
+                v.button_box("copy", "Copy Path", .Fixed(76.0), .Fixed(26.0), plain, .CopyPath)
+            }
+        }
         if item is .Some(it) {
             if !a.reading && it.kind != .Tree { v.text("age", "Last change ${age_text(it.age_days(d.now))}", font(mut v, 12.5, ui.FACE_REGULAR, 0.72)) }
             if d.front(node, a.filters.thread) is .Some(front) {

@@ -6,8 +6,9 @@ namespace leech
 const TOGETHER: u64 = 32
 
 /// A folder to move, or a worktree to check, with GitHub too when `online`. In a task `node` counts
-/// from the first node of its machine, because that one can change in the window.
-@derive(std.Json) struct Ask { node: u32, path: str, online: bool = false }
+/// from the first node of its machine, because that one can change in the window. A folder only moves
+/// when it still is the one that the scan found.
+@derive(std.Json) struct Ask { node: u32, path: str, online: bool = false, identity: FolderId = FolderId {} }
 
 /// What one machine has to do. It answers once for each folder.
 @derive(std.Json) struct Task { trash: bool, asks: Vec<Ask> }
@@ -17,10 +18,10 @@ const TOGETHER: u64 = 32
 
 /// Does the task on this machine, and hands each answer to `say`. That also gets nothing now and then.
 /// When it says no, nothing else starts. False when it did.
-fn Task.run(t: Task, t3: str, say: |Option<Did>| -> bool) -> bool needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs } {
+fn Task.run(t: Task, t3: str, say: |Option<Did>| -> bool) -> bool needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.os.Libc } {
     if t.trash {
         // The next folder only goes when the answer for the last one is out.
-        for k in t.asks { if !say(.None) || !say(.Some(.Trashed { node: k.node, problem: trash_path(k.path) })) { return false } }
+        for k in t.asks { if !say(.None) || !say(.Some(.Trashed { node: k.node, problem: k.move_away() })) { return false } }
         return true
     }
     let out = std.sync.Channel.unbounded<Did>()
@@ -38,6 +39,10 @@ fn Task.run(t: Task, t3: str, say: |Option<Did>| -> bool) -> bool needs { std.ta
         work.join_ok()
     }
     good
+}
+
+priv fn Ask.move_away(k: Ask) -> str needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    if same_folder(usual_path(k.path), k.identity) { trash_path(k.path) } else { "The folder changed after the scan. Rescan first." }
 }
 
 priv fn Task.check(t: Task, t3: str, out: std.sync.Channel<Did>) needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs } {
@@ -100,7 +105,7 @@ priv fn Moves.fail(mut m: Moves, count: u64, host: str, problem: str) {
 fn App.move_all(mut a: App, nodes: Vec<u32>) {
     a.busy = true
     // The last one here is the first to go.
-    for i in 0..nodes.len() { let node = nodes[nodes.len() - 1 - i]; a.moves.waiting.push(Ask { node, path: a.disk.path(node) }) }
+    for i in 0..nodes.len() { let node = nodes[nodes.len() - 1 - i]; a.moves.waiting.push(Ask { node, path: a.disk.path(node), identity: a.disk.identity_of(node) }) }
     a.next_tasks()
 }
 

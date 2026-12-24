@@ -11,9 +11,35 @@ test "a build folder counts only next to the file that can rebuild it" {
     assert classify("build", "app", "work", 0, PACKAGE, true) is .None
     assert classify("out", "app", "work", CMAKE_CACHE, 0, true) == Option.Some(Kind.Cpp)
     assert classify("app", "work", "me", CMAKE_CACHE | GIT, 0, true) is .None // built in the source folder
-    let project = mark_of(std.bytes.of_str("App.csproj").view_of())
+    let project = mark_of(std.bytes.of_str("App.csproj").view_of(), true)
     assert classify("obj", "App", "work", 0, project, true) == Option.Some(Kind.Dotnet)
     assert classify("bin", "App", "work", 0, 0, true) is .None
+}
+
+test "Cargo aliases require known insensitive parent directory metadata" {
+    let aliases = CARGO | WIN_CARGO_TARGET
+    assert win_cargo_alias_marks(aliases, false, 0) == aliases
+    assert win_cargo_alias_marks(WIN_CARGO_TARGET, true, 0) == WIN_CARGO_TARGET
+    assert win_cargo_alias_marks(WIN_CARGO_TARGET, false, 0) == 0
+    assert win_cargo_alias_marks(aliases, true, 1) == 0 // case sensitive
+    assert win_cargo_alias_marks(aliases, true, NONE) == 0 // query unavailable
+    assert classify("TARGET", "app", "", 0, aliases, true) == Option.Some(Kind.Rust)
+    assert classify("TARGET", "app", "", 0, CARGO, true) is .None
+    assert classify("TARGET", "app", "", 0, aliases, false) is .None
+}
+
+test "Windows volume usage does not mix logical file lengths with free space" {
+    let volume = Disk.new("volume", 0)
+    volume.parts[0].whole = true
+    let a = App { space: Space { total: 100, free: 75 }, shown: 400.0, ..shown(move volume) }
+    let (used, marked) = tube_widths(a, 800.0, 100.0, true)
+    assert used == 25.0 && marked == 0.0
+    a.reading = true
+    let (reading, red) = tube_widths(a, 800.0, 100.0, true)
+    assert reading == 25.0 && red == 0.0
+    a.disk.parts[0].whole = false
+    let (rest, matching) = tube_widths(a, 800.0, 100.0, true)
+    assert rest == 50.0 && matching == 50.0
 }
 
 test "a node_modules that belongs to an installed program is left alone" {
@@ -31,6 +57,57 @@ test "download caches are found by where they are" {
     assert classify("huggingface", ".cache", "me", 0, 0, false) == Option.Some(Kind.Models)
     assert classify("Caches", "Library", "me", 0, 0, false) is .None
     assert classify(".Trash", "me", "Users", 0, 0, false) == Option.Some(Kind.Trash)
+}
+
+test "a Rust build needs a regular Cargo manifest or its own cache tag" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        for name in ["valid", "folder", "link"] { put("$root/$name/target/data")? }
+        put("$root/valid/Cargo.toml")?
+        std.sys.Fs.make_dir_all("$root/folder/Cargo.toml")?
+        assert run_tool("ln", ["-s", "$root/valid/Cargo.toml", "$root/link/Cargo.toml"]) == ""
+        let d = read_disk(root)
+        assert d.items.len() == 1 && d.path(d.items[0].node) == "$root/valid/target"
+        assert classify("target", "app", "src", CACHE_TAG, CARGO_NON_FILE, true) == Option.Some(Kind.Rust)
+        assert classify("out", "app", "src", CMAKE_CACHE | CARGO_NON_FILE, 0, true) is .None
+    }
+}
+
+test "only a regular cache tag with the specified header identifies a cache" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        for name in ["valid", "invalid", "short", "linked", "directory"] { put("$root/$name/data")? }
+        let header = "Signature: 8a477f597d28d172789f06886806bc55\n# cache"
+        let tag: Vec<u8> = []
+        for i in 0..header.len() { tag.push(header.byte(i)) }
+        std.sys.Fs.write("$root/valid/CACHEDIR.TAG", tag)?
+        put("$root/invalid/CACHEDIR.TAG")?
+        std.sys.Fs.write("$root/short/CACHEDIR.TAG", [83, 105, 103])?
+        assert run_tool("ln", ["-s", "$root/valid/CACHEDIR.TAG", "$root/linked/CACHEDIR.TAG"]) == ""
+        std.sys.Fs.make_dir_all("$root/directory/CACHEDIR.TAG")?
+        let d = read_disk(root)
+        assert d.items.len() == 1 && d.name(d.items[0].node) == "valid"
+        let path = "$root/valid/CACHEDIR.TAG"
+        let st = std.sys.zero_stat()
+        assert std.os.lstat_code(path, mut st) == 0
+        let ino = std.sys.stat_ino(st)
+        assert run_tool("mv", [path.clone(), "$root/old-tag"]) == ""
+        let exact: Vec<u8> = []
+        for i in 0..43u64 { exact.push(tag[i]) }
+        std.sys.Fs.write(path, exact)?
+        let folder = std.os.DirFd.open_path_bytes(std.bytes.of_str("$root/valid").view_of(), false)?
+        defer std.os.DirFd.close_quiet(move folder)
+        assert !valid_cache_tag(folder, ino)
+        assert std.os.lstat_code(path, mut st) == 0
+        assert valid_cache_tag(folder, std.sys.stat_ino(st))
+        exact[42] = 0
+        std.sys.Fs.write(path, exact)?
+        assert read_disk(root).items.is_empty()
+    }
 }
 
 test "a cache is called after the app that owns it" {
@@ -83,6 +160,22 @@ test "folders that arrive before their parent wait for it" {
     assert d.late.is_empty() && d.files == 3
     assert d.bytes(0) == 117 && d.bytes(1) == 17 && d.bytes(2) == 7
     assert d.path(2) == "/x/f1/f2"
+}
+
+test "skipped mounts and cloud entries protect ancestor caches without counting as denied" {
+    for skipped in [MOUNT, OFFLINE] {
+        let d = Disk.new("/x", 0)
+        let child = one(2, NONE, 7)
+        child.listed[0].marks = skipped
+        d.merge(move child)
+        let cache = one(1, 2, 10)
+        cache.listed[0].marks = CACHE_TAG
+        d.merge(move cache)
+        d.merge(one(0, 1, 100))
+        d.finish()
+        assert d.denied == 0 && d.bytes(1) == 17
+        assert d.items.len() == 1 && d.stuck(d.items[0]) != "" && !d.can_trash(1)
+    }
 }
 
 test "a file that shares its blocks counts once" {
@@ -145,6 +238,24 @@ test "a real folder: totals, nesting, orphans, links, clones and removal" {
     }
 }
 
+test "an independent checkout protects the enclosing cache but not its siblings" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        assert run_tool("git", ["init", "-q", "$root/.next/sub/repo"]) == ""
+        put("$root/.next/sub/repo/uncommitted.txt")?
+        assert run_tool("git", ["init", "--bare", "-q", "$root/.turbo/backup.git"]) == ""
+        put("$root/.parcel-cache/nested/.GiT/config")?
+        put("$root/.svelte-kit/sub/.git")?
+        put("$root/.nuxt/HEAD")?
+        put("$root/.nuxt/file")?
+        let d = read_disk(root)
+        assert d.items.len() == 5 && d.trees.is_empty()
+        for it in d.items { assert d.can_trash(it.node) == (d.name(it.node) == ".nuxt") }
+    }
+}
+
 test "the age filter keeps what nobody used for a while" {
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("leech")?
@@ -158,6 +269,25 @@ test "the age filter keeps what nobody used for a while" {
         d.measure(Filters { age: 4 }, 0)
         assert d.bloat(0) > 0 && d.bloat(0) < both && d.sums[Kind.Node.ix()].count == 1
         for it in d.items { assert (d.bloat(it.node) > 0) == (title(d, it) == "old") }
+    }
+}
+
+test "a denied child excludes only its enclosing cache until a complete rescan" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        put("$root/.next/visible")?
+        put("$root/.next/sub/private/data")?
+        put("$root/.nuxt/file")?
+        let path = "$root/.next/sub/private"
+        assert run_tool("chmod", ["000", path.clone()]) == ""
+        let d = read_disk(root)
+        assert run_tool("chmod", ["700", path.clone()]) == ""
+        assert d.denied == 1 && d.items.len() == 2
+        for it in d.items { assert d.can_trash(it.node) == (d.name(it.node) == ".nuxt") }
+        let full = read_disk(root)
+        assert full.denied == 0 && !full.items.any(|it: Item| -> bool { !full.can_trash(it.node) })
     }
 }
 
@@ -194,6 +324,23 @@ priv fn with_item(kind: Kind) -> App {
     d.owner.insert(1, 0)
     d.measure(Filters {}, 0)
     App { picked: .Some(1), ..shown(move d) }
+}
+
+test "Finder and copy use the full path and disarm Trash" {
+    if std.os.target_os() != 1 { return }
+    let a = with_item(.Node)
+    a.act(.Drain)
+    a.act(.CopyPath)
+    assert !a.armed && a.copy_path == Option.Some("/x/f1")
+    a.act(.Drain)
+    a.act(.OpenFolder)
+    assert !a.armed && a.jobs.len() == 1 && a.jobs[0] is .OpenFolder { path: "/x/f1" }
+    a.disk.nodes[1].dir = false
+    a.act(.OpenFolder)
+    assert a.jobs.len() == 1
+    a.picked = .None
+    a.act(.CopyPath)
+    assert a.copy_path == Option.Some("/x")
 }
 
 test "one press on Drain only arms it" {
@@ -644,6 +791,16 @@ test "compact checkboxes, review and confirmation queue each folder once and rep
     assert a.drained == 25_000_000 && a.disk.bytes(5) == 20_000_000 && a.results.len() == 4
 }
 
+test "Windows root checks use whole folder names regardless of case" {
+    assert windows_project_root("C:/")
+    assert windows_project_root("D:/src/LibraryClients")
+    assert windows_project_root("D:/src/LIBRARYclients/AppDataTools")
+    for folder in ["Library", "liBRary", "aPPdata", "Windows", "Program Files", "PROGRAM FILES (x86)", "ProgramData", "SYSTEM", "extensions", "NODE_MODULES", ".hidden", "Editor.APP"] {
+        assert !windows_project_root("D:/src/$folder")
+        assert !windows_project_root("D:/src/$folder/libraryClients")
+    }
+}
+
 test "Windows uses the selected drive, normalizes separators and skips links and cloud recalls" {
     assert windows_root("D:\\Data\\demo\\..\\sample", "C:\\Users\\me") == "D:/Data/sample"
     assert windows_root("build output", "C:\\Projects") == "C:/Projects/build output"
@@ -756,7 +913,7 @@ test "a checkout in a hidden folder is a project when the scan starts there" {
 }
 
 /// A listed folder with these subfolders and markers.
-priv fn named(id: u32, kids: Vec<(str, u32)>, marks: u16) -> Batch {
+priv fn named(id: u32, kids: Vec<(str, u32)>, marks: u32) -> Batch {
     let b = Batch.new()
     for (name, kid) in kids { b.add_kid(kid, std.bytes.of_str(name).view_of(), true, 0, 0) }
     b.listed.push(Listed { id, loose: 0, files: 0, newest: 0, marks, kids_at: 0, kids_end: kids.len().to_u32(), links_at: 0 })
@@ -765,7 +922,7 @@ priv fn named(id: u32, kids: Vec<(str, u32)>, marks: u16) -> Batch {
 
 /// The verdict on `name` in the project `/x/app`, two days after the last change. `own` are the
 /// markers in it and in a folder below it.
-priv fn verdict(name: str, beside: u16, own: u16, git: Git) -> Verdict {
+priv fn verdict(name: str, beside: u32, own: u32, git: Git) -> Verdict {
     let d = Disk.new("/x", 172800)
     d.nodes[0].role = PROJECT
     d.merge(named(0, [("app", 1)], 0))
@@ -796,6 +953,23 @@ test "only build output that nothing speaks against is safe" {
         (verdict(".tox", 0, VENV, .Ignored), .Review)
     ]
     for (v, level) in cases { assert v.level == level && v.command is .None }
+}
+
+test "checkouts of a package manager do not keep its cache, others keep the folder around them" {
+    let d = Disk.new("/x", 0)
+    d.merge(named(0, [(".cargo", 1), (".cache", 2), ("repo", 3)], 0))
+    d.merge(named(1, [("git", 4)], 0))
+    d.merge(named(2, [("app", 5), ("uv", 6)], 0))
+    d.merge(named(3, [(".git", 7)], GIT))
+    for id in [4u32, 5, 6] { d.merge(named(id, [("part", id + 10)], 0)) }
+    for id in [14u32, 15] { d.merge(named(id, [], GIT)) }
+    // A bare repository has no `.git`, and what is in one belongs to its own checkout.
+    d.merge(named(16, [], BARE))
+    d.merge(named(7, [], BARE))
+    d.finish()
+    let held: Vec<str> = []
+    for it in d.items { if d.stuck(it) != "" { held.push(d.name(it.node)) } }
+    assert d.items.len() == 3 && held == ["app"] && (d.nodes[3].marks & NESTED_GIT) == 0 && (d.nodes[2].marks & NESTED_GIT) != 0
 }
 
 test "a path that a shell could misread gets no command" {
@@ -836,7 +1010,7 @@ test "a report asks Git before it calls anything safe" {
 
 /// The worktree `/x/side` with a `node_modules` that changed `built` seconds after 1970 and holds
 /// `inner` markers, seen two days after 1970.
-priv fn side(inner: u16, built: u32) -> Disk {
+priv fn side(inner: u32, built: u32) -> Disk {
     let d = Disk.new("/x", 172800)
     d.nodes[0].role = PROJECT
     d.merge(named(0, [("side", 1)], 0))
@@ -1554,6 +1728,8 @@ test "a scan from another machine makes the same tree" {
     app.links = [Link { dev: 3, shared: 9, id: 300, bytes: 5_000_000 }, Link { dev: 3, shared: 9, id: 1, bytes: 5_000_000 }]
     app.listed[0].links_end = 2
     app.listed[0].denied = true
+    let id = FolderId { device: 3, ino: 8, seconds: 5, nanos: 6 }
+    app.listed[0].identity = id
     let root = named(0, [("app", 1), ("lib", 2)], GIT)
     root.listed[0].loose = 11
     root.links = [Link { dev: 3, shared: 7, id: 2, bytes: 400 }]
@@ -1561,6 +1737,7 @@ test "a scan from another machine makes the same tree" {
     let batches = [app, root]
     for b in move batches {
         let .Some(got) = a.take(sent(b).view_of()) else { assert false; return }
+        assert got.listed[0].identity == b.listed[0].identity && (got.listed[0].id != 1 || got.listed[0].identity == id)
         far.merge(move got)
         local.merge(move b)
     }
@@ -2164,7 +2341,7 @@ test "what another machine says about a folder has one line and names no other f
 }
 
 test "folders go to the Trash one after the other, as long as somebody hears it" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
         let t = Task { trash: true, asks: [Ask { node: 1, path: "" }, Ask { node: 2, path: "" }] }
         let heard: Vec<u64> = []
         for most in 0..4u64 {
@@ -2180,4 +2357,64 @@ test "only a full path that is certain goes to the Trash" {
     provide { std.sys.Host } {
         for path in ["", "/", "x", "./x", "-x", "/x/\u{fffd}"] { assert trash_path(path) == "Cannot safely move this path to Trash" }
     }
+}
+
+test "cleanup checks the scanned directory identity before moving a path" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        put("$root/.next/file")?
+        let d = read_disk(root)
+        assert d.items.len() == 1
+        let single = shown(read_disk(root))
+        single.act(.Pick(single.disk.items[0].node))
+        single.act(.Drain)
+        single.act(.Drain)
+        let .Do { task, .. } = single.jobs[0] else { assert false; return }
+        let (path, identity) = (task.asks[0].path.clone(), task.asks[0].identity)
+        assert same_folder(path, identity)
+        assert !same_folder(path, FolderId {})
+        assert !same_folder(path, FolderId { device: identity.device + 1, ..identity })
+        assert !same_folder(path, FolderId { ino: identity.ino + 1, ..identity })
+        assert !same_folder(path, FolderId { nanos: identity.nanos + 1, ..identity })
+        let a = shown(move d)
+        let node = a.disk.items[0].node
+        a.act(.ToggleFolder(node))
+        a.act(.ReviewBulk)
+        a.act(.MoveBulk)
+        assert a.jobs[0] is .Do { task: bulk, .. } && same_folder(path, bulk.asks[0].identity)
+        put("$root/.next/new-file")?
+        assert !same_folder(path, identity)
+        let fresh = read_disk(root)
+        let identity = fresh.items[0].identity
+        assert same_folder(path, identity)
+        // The task itself looks again, and leaves the folder alone.
+        put("$root/.next/newer-file")?
+        let said: Vec<str> = []
+        assert Task { trash: true, asks: [Ask { node: 1, path: path.clone(), identity }] }.run("", |did| { if did is .Some(.Trashed { problem, .. }) { said.push(problem.clone()) }; true })
+        assert said == ["The folder changed after the scan. Rescan first."] && (std.sys.Fs.exists(path) ?? false)
+        assert run_tool("mv", [path.clone(), "$root/previous"]) == ""
+        assert !same_folder(path, identity)
+        assert run_tool("ln", ["-s", "$root/previous", path.clone()]) == ""
+        assert !same_folder(path, identity)
+        assert run_tool("mv", [path.clone(), "$root/link"]) == ""
+        put("$root/.next/new-data")?
+        assert !same_folder(path, identity)
+    }
+}
+
+test "folder shortcuts target the current map folder without an inspector" {
+    if std.os.target_os() != 1 { return }
+    let a = with_item(.Node)
+    a.picked = .None
+    a.resize(900.0, 640.0)
+    a.grew(false)
+    let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    scene.input_with(mut a, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true, opt: true } }, draw, react)
+    assert a.copy_path == Option.Some("/x")
+    scene.input_with(mut a, .Key { key: .Char { ch: 'o' }, mods: ui.Mods { cmd: true } }, draw, react)
+    assert a.jobs.len() == 1 && a.jobs[0] is .OpenFolder { path: "/x" }
 }

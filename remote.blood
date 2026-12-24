@@ -3,7 +3,7 @@
 namespace leech
 
 /// Goes up when either side would misread the other.
-priv const PROTOCOL: u64 = 5
+priv const PROTOCOL: u64 = 6
 /// Comes before everything else, so that text from a login script is not taken for one.
 priv const HELLO: str = "leech scan "
 priv fn greeting() -> str { "$HELLO$PROTOCOL\n" }
@@ -57,7 +57,7 @@ fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs
 }
 
 /// Says hello, and then does the task that the window sends. Half a task is none.
-priv fn work_for_window() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+priv fn work_for_window() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if !send(std.bytes.of_str(greeting()).view_of()) { return 1 }
     let .Some(task) = asked() else { std.sys.Stdio.eprintln("leech: the task did not arrive"); return 1 }
     if task.run(t3_home(), |did| if did is .Some(d) { send_frame(std.bytes.of_str(std.json.encode(d)).view_of()) } else { true }) && send([0, 0, 0, 0]) { 0 } else { 1 }
@@ -82,7 +82,7 @@ priv fn frame_size(len: u64) -> std.bytes.Bytes {
 priv fn send(bytes: [u8]) -> bool needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(bytes)?; true } catch { std.sys.IoError { .. } => false } }
 
 /// A folder on its way to the other machine, with what is in it.
-@derive(bind.Pack) priv struct SentFolder { id: u32, loose: u64, files: u32, newest: u32, marks: u16, denied: bool, kids: Vec<SentKid> }
+@derive(bind.Pack) priv struct SentFolder { id: u32, loose: u64, files: u32, newest: u32, marks: u32, denied: bool, identity: Option<FolderId>, kids: Vec<SentKid> }
 @derive(bind.Pack) priv struct SentKid { id: u32, name: Vec<u8>, dir: bool, bytes: u64, newest: u32 }
 
 /// `counted` holds the hard links that were sent before. The space of a file with several names
@@ -97,7 +97,7 @@ fn Batch.packed(b: Batch, mut counted: std.Set<(u64, u64)>) -> Vec<u8> {
             let k = b.kids[i]
             kids.push(SentKid { id: k.id, name: b.names.view_range(k.name_at.to_u64(), k.name_at.to_u64() + k.name_len.to_u64()).to_vec(), dir: k.dir, bytes: if k.dir { 0 } else { k.bytes + (own.get(k.id) ?? 0) }, newest: k.newest })
         }
-        folders.push(SentFolder { id: l.id, loose: l.loose + (own.get(l.id) ?? 0), files: l.files, newest: l.newest, marks: l.marks, denied: l.denied, kids })
+        folders.push(SentFolder { id: l.id, loose: l.loose + (own.get(l.id) ?? 0), files: l.files, newest: l.newest, marks: l.marks, denied: l.denied, identity: if l.identity.ino == 0 { .None } else { .Some(l.identity) }, kids })
     }
     let out = std.buf.new<u8>()
     folders.pack(mut out)
@@ -204,7 +204,7 @@ fn Arrived.take(mut a: Arrived, raw: [u8]) -> Option<Batch> {
             if k.id <= f.id || k.name.len() > 0xFFFF || !a.add_bytes(k.bytes) || !a.mark(k.id, if k.dir { SEEN_NAME } else { SEEN_NAME | SEEN_LIST }) { return .None }
             b.add_kid(k.id, k.name.view_of(), k.dir, k.bytes, k.newest)
         }
-        b.listed.push(Listed { id: f.id, loose: f.loose, files: f.files, newest: f.newest, marks: f.marks, denied: f.denied, kids_at, kids_end: b.kids.len().to_u32(), links_at: 0 })
+        b.listed.push(Listed { id: f.id, loose: f.loose, files: f.files, newest: f.newest, marks: f.marks, denied: f.denied, identity: f.identity ?? FolderId {}, kids_at, kids_end: b.kids.len().to_u32(), links_at: 0 })
     }
     .Some(move b)
 }
@@ -276,7 +276,7 @@ fn Line.read_next(l: Line) needs { std.tasks.Tasks, std.os.Libc, Folder, Volume,
 }
 
 /// Does its task on this machine.
-priv fn Reader.work(r: Reader, l: Line) -> str needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs } {
+priv fn Reader.work(r: Reader, l: Line) -> str needs { std.tasks.Tasks, std.os.Libc, std.sys.Process, std.sys.Fs } {
     if r.task is .Some(t) { let _ = t.run(l.t3, |did| { if did is .Some(d) { r.tell(l, .Did(d.clone())) }; r.wanted(l) }) }
     ""
 }

@@ -1,7 +1,11 @@
 Package {
     name: "leech"
     entry: "leech.main"
-    ffi: Ffi { symbols: ["blood_mac_register_material", "blood_linux_register_material", "leech_fonts", "getattrlistbulk", "statfs", "GetFileAttributesW", "FindFirstFileW", "FindNextFileW", "FindClose", "GetLastError", "GetDiskFreeSpaceExW"], linux: Link { c_sources: ["linux/fonts.c"], c_flags: ["-std=c23"] } }
+    ffi: Ffi {
+        symbols: ["blood_mac_register_material", "blood_linux_register_material", "leech_set_dock_icon", "leech_fonts", "getattrlistbulk", "statfs", "GetFileAttributesW", "CreateFileW", "GetFileInformationByHandleEx", "CloseHandle", "FindFirstFileW", "FindNextFileW", "FindClose", "GetLastError", "GetDiskFreeSpaceExW"]
+        macos: Link { c_sources: ["packaging/dock.m"], c_flags: ["-std=c23", "-fobjc-arc"], frameworks: ["AppKit"] }
+        linux: Link { c_sources: ["linux/fonts.c"], c_flags: ["-std=c23"] }
+    }
     toolchain: "0.0.22"
     deps: [
         // The UI library of Blood 0.0.22, and shaders of our own on Linux. See the README of that branch.

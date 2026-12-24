@@ -17,7 +17,7 @@ The [Homebrew formula](https://github.com/cyriltovena/homebrew-tap) installs a p
 
 ## Windows preview
 
-Use Windows 10 or 11 on x64 with AVX2. Extract the Windows zip from [Releases](https://github.com/cyriltovena/leech/releases). Open **Leech.exe** to scan your user profile. The preview is unsigned. If Windows reports a missing VCRUNTIME140.dll, install the [Microsoft Visual C++ x64 runtime](https://aka.ms/vc14/vc_redist.x64.exe). You can also drag a folder onto the executable or use PowerShell.
+Use Windows 10 or 11 on a processor that supports x86-64-v3; AVX2 alone is not sufficient. Extract the Windows zip from [Releases](https://github.com/cyriltovena/leech/releases). Open **Leech.exe** to scan your user profile. The preview is unsigned. If Windows reports a missing VCRUNTIME140.dll, install the [Microsoft Visual C++ x64 runtime](https://aka.ms/vc14/vc_redist.x64.exe). You can also drag a folder onto the executable or use PowerShell.
 
 ```powershell
 .\Leech.exe "D:\Projects"
@@ -53,7 +53,7 @@ Leech draws the disk as it scans. Larger tiles use more space. Red shows folders
 
 - The tabs at the top choose what to look at: **Cleanup**, **Worktrees** and, on a machine with [T3 Code](#threads-of-t3-code), **Threads**. Each tab is a **List** or a **Map**. In a list, click the title of a column to sort by it.
 - Search by name, path or category. Combine categories with size and age filters. **Matches only** resizes the map to show the results.
-- Click a folder to inspect it. Use **Reveal** to check it in your file manager.
+- Click a folder to inspect it. Use **Reveal** to check it in your file manager. On macOS, use **Open** (⌘O) to browse its contents in Finder, or **Copy Path** (⌥⌘C) to copy its full path. With no item selected, the shortcuts use the current map folder.
 - In **Cleanup**, check multiple folders across pages. In 3D, open **Review folders** first. Select **Review** to see the paths and combined size. Use **Back** to edit the selection.
 - Click **This Mac** or **This computer** to clear the file trace and return to the root. Drag the 3D map to turn it.
 
@@ -169,6 +169,20 @@ The window also needs the headers of the desktop libraries:
 The window looks the same as on a Mac. The shaders come in two languages, Metal in `liquid.blood` and WGSL in `wgsl.blood`, and the [fonts](linux/fonts/README.md) are close relatives of Apple's.
 
 A server needs none of this. `tools/linux.sh build --headless -- --release` leaves the window out, for the [command line](#command-line).
+
+## Build a local macOS app
+
+With the prerequisites above, run these commands from the repository root.
+
+```sh
+./scripts/package-macos.sh
+mkdir -p "$HOME/Applications"
+mv -i dist/Leech.app "$HOME/Applications/"
+```
+
+For upgrades, quit Leech and replace the previous app in Finder. Press **⌘Space** and type **Leech** to open it. Launching without a folder starts the This Mac scan. To scope a scan, use `open -n "$HOME/Applications/Leech.app" --args "$HOME/Documents"`.
+
+Pass an existing arm64 release executable to the script to skip compilation, for example `./scripts/package-macos.sh ./leech`. The app is ad hoc signed for local use. Public distribution requires separate signing and notarization for normal Gatekeeper acceptance.
 
 ## Development
 

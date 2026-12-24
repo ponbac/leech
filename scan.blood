@@ -18,8 +18,8 @@ priv const AT_NO_AUTOMOUNT: i32 = 0x800
 @repr(C) @derive(Copy) priv struct Want {
     groups: u16 = 5
     reserved: u16 = 0
-    /// Returned attributes, error, name, object type, modification time, flags and inode.
-    common: u32 = 0xA204_0409
+    /// Returned attributes, error, name, device, object type, modification time, flags and inode.
+    common: u32 = 0xA204_040B
     volume: u32 = 0
     /// Mount status.
     dir: u32 = 0x4
@@ -35,6 +35,9 @@ priv const OPTIONS: u64 = 0x21
 /// Lists a folder with sizes and times, hundreds of entries per call.
 pub shareable extern service Folder {
     @target(os: "windows") priv fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
+    @target(os: "windows") priv fn open_dir(@ptr path: [u16], access: u32, share: u32, security: u64, disposition: u32, flags: u32, template_handle: u64) -> u64 = "CreateFileW"
+    @target(os: "windows") priv fn case_info(handle: u64, kind: u32, mut info: WinCaseInfo, size: u32) -> i32 = "GetFileInformationByHandleEx"
+    @target(os: "windows") priv fn close_dir(handle: u64) -> i32 = "CloseHandle"
     @target(os: "windows") priv fn first(@ptr path: [u16], mut data: std.sys.WinFindDataW) -> u64 = "FindFirstFileW"
     @target(os: "windows") priv fn next_file(handle: u64, mut data: std.sys.WinFindDataW) -> i32 = "FindNextFileW"
     @target(os: "windows") priv fn close_find(handle: u64) -> i32 = "FindClose"
@@ -47,18 +50,20 @@ priv struct Entry {
     end: u64
     name_at: u64 = 0
     name_end: u64 = 0
+    failed: bool = false
     regular: bool = false
     dir: bool = false
     /// Something else is mounted here.
     mounted: bool = false
     flags: u32 = 0
-    dev: u64 = 0
+    device: u64 = 0
     ino: u64 = 0
     links: u32 = 1
     clone_id: u64 = 0
     clones: u32 = 0
     bytes: u64 = 0
     modified: u32 = 0
+    nanos: u32 = 0
 }
 
 /// Decodes the entry at `at`: its length, five words that say which attributes follow, then those
@@ -70,15 +75,21 @@ priv fn entry_at(raw: [u8], at: u64) -> Entry {
     let file = std.bytes.load_u32_le(raw, at + 16)
     let more = std.bytes.load_u32_le(raw, at + 20)
     let q = at + 24
-    if (common & 0x2000_0000) != 0 { q += 4 }
+    if (common & 0x2000_0000) != 0 { e.failed = std.bytes.load_u32_le(raw, q) != 0; q += 4 }
+    if (common & 0x8) == 0 { e.failed = true }
     if (common & 0x1) != 0 {
         e.name_at = q + std.bytes.load_u32_le(raw, q).to_u64()
         // The length counts the NUL at the end.
         e.name_end = e.name_at + std.bytes.load_u32_le(raw, q + 4).to_u64().saturating_sub(1)
         q += 8
     }
+    if (common & 0x2) != 0 { e.device = std.bytes.load_u32_le(raw, q).to_u64(); q += 4 }
     if (common & 0x8) != 0 { let kind = std.bytes.load_u32_le(raw, q); e.regular = kind == 1; e.dir = kind == 2; q += 4 }
-    if (common & 0x400) != 0 { e.modified = seconds(std.bytes.load_u64_le(raw, q).to_i64()); q += 16 }
+    if (common & 0x400) != 0 {
+        e.modified = seconds(std.bytes.load_u64_le(raw, q).to_i64())
+        e.nanos = std.bytes.load_u32_le(raw, q + 8)
+        q += 16
+    }
     if (common & 0x4_0000) != 0 { e.flags = std.bytes.load_u32_le(raw, q); q += 4 }
     if (common & 0x200_0000) != 0 { e.ino = std.bytes.load_u64_le(raw, q); q += 8 }
     if (dir & 0x4) != 0 { e.mounted = std.bytes.load_u32_le(raw, q) != 0; q += 4 }
@@ -92,17 +103,18 @@ priv fn entry_at(raw: [u8], at: u64) -> Entry {
 pub const NONE: u32 = 0xFFFF_FFFF
 
 /// A folder to list.
-priv struct Work { id: u32, path: std.bytes.Bytes }
+priv struct Work { id: u32, path: std.bytes.Bytes, identity: FolderId = FolderId {} }
 
 /// One listed folder. Its own entries are `kids[kids_at..kids_end]` and `links[links_at..links_end]`.
 @derive(Copy) priv struct Listed {
+    identity: FolderId = FolderId {}
     id: u32
     /// Bytes of the small files directly in the folder.
     loose: u64
     files: u32
     /// Unix seconds of the newest file directly in the folder.
     newest: u32
-    marks: u16
+    marks: u32
     kids_at: u32
     kids_end: u32 = 0
     links_at: u32
@@ -239,7 +251,7 @@ priv fn Scan.send(s: Scan, mut out: Batch) {
 
 /// Lists one folder into `out` and puts its subfolders on `mine`.
 priv fn Scan.list(s: Scan, job: Work, enter: std.Set<str>, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
-    let me = Listed { id: job.id, loose: 0, files: 0, newest: 0, marks: 0, kids_at: out.kids.len().to_u32(), links_at: out.links.len().to_u32() }
+    let me = Listed { id: job.id, identity: job.identity, loose: 0, files: 0, newest: 0, marks: 0, kids_at: out.kids.len().to_u32(), links_at: out.links.len().to_u32() }
     if std.os.target_os() == 2 {
         s.list_windows(job, mut me, mut mine, mut out)
     } else if std.os.linux() {
@@ -266,7 +278,7 @@ priv fn Scan.list_mac(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut me: List
             for _ in 0..n.to_u64() {
                 let e = entry_at(raw, at)
                 at = e.end
-                if e.name_end == e.name_at { continue }
+                if e.failed || e.name_end == e.name_at { me.denied = true; continue }
                 s.add_entry(job, dir, e, raw[e.name_at..e.name_end], mut me, mut mine, mut out)
             }
         }
@@ -296,16 +308,35 @@ priv fn Scan.list_linux(s: Scan, job: Work, enter: std.Set<str>, mut buf: std.by
     } catch { std.os.Errno { .. } => me.denied = true }
 }
 
-/// `STATX_ATTR_MOUNT_ROOT` also marks a bind mount of the same device. Blocks are 512 bytes here,
-/// whatever the filesystem uses.
+/// `STATX_ATTR_MOUNT_ROOT` also marks a bind mount of the same device. Older kernels still let us
+/// reject a change of device. `statx` and `fstatat` both report allocated blocks in 512-byte units.
 priv fn linux_entry(dir: std.os.DirFd, dev: u64, buf: std.bytes.Bytes, raw: std.os.RawDirent) -> Entry needs { std.os.Libc } fails { std.os.Errno } {
     let st = std.os.zero_statx()
-    dir.statx_in(buf, raw.name_off, raw.name_len, std.os.AT_SYMLINK_NOFOLLOW | std.os.AT_STATX_DONT_SYNC | AT_NO_AUTOMOUNT, std.os.STATX_LITE_MTIME, mut st)?
-    let kind = st.mode & 0xF000
+    let ok = try {
+        dir.statx_in(buf, raw.name_off, raw.name_len, std.os.AT_SYMLINK_NOFOLLOW | std.os.AT_STATX_DONT_SYNC | AT_NO_AUTOMOUNT, std.os.STATX_LITE_MTIME, mut st)?
+        true
+    } catch {
+        std.os.Errno { code } => {
+            if code != std.os.ENOSYS && code != std.os.EPERM { fail std.os.Errno { code } }
+            false
+        }
+    }
+    if ok {
+        let kind = st.mode & 0xF000
+        return Entry {
+            end: 0, regular: kind == 0x8000, dir: kind == 0x4000
+            mounted: st.dev() != dev || (st.attributes & MOUNT_ROOT) != 0
+            device: st.dev(), nanos: st.mtime_nsec, ino: st.ino, links: st.nlink, bytes: st.blocks * 512, modified: seconds(st.mtime_sec)
+        }
+    }
+    let fallback = std.sys.zero_stat()
+    dir.fstatat_in(buf, raw.name_off, raw.name_len, mut fallback, std.os.AT_SYMLINK_NOFOLLOW)?
+    let kind = std.sys.stat_mode(fallback) & 0xF000
     Entry {
-        end: 0, regular: kind == 0x8000, dir: kind == 0x4000
-        mounted: st.dev() != dev || (st.attributes & MOUNT_ROOT) != 0
-        dev: st.dev(), ino: st.ino, links: st.nlink, bytes: st.blocks * 512, modified: seconds(st.mtime_sec)
+        end: 0, regular: kind == 0x8000, dir: kind == 0x4000, mounted: std.sys.stat_dev(fallback) != dev
+        device: std.sys.stat_dev(fallback), nanos: std.sys.stat_mtime(fallback).nsec.to_u32()
+        ino: std.sys.stat_ino(fallback), links: std.num.min(std.sys.stat_nlink(fallback), 0xFFFF_FFFF).to_u32()
+        bytes: std.num.max(std.sys.stat_blocks(fallback), 0).to_u64() * 512, modified: seconds(std.sys.stat_mtime(fallback).sec)
     }
 }
 
@@ -322,14 +353,18 @@ priv fn path_of(job: Work, name: [u8]) -> std.bytes.Bytes {
 
 priv fn Scan.add_entry(s: Scan, job: Work, dir: std.os.DirFd, e: Entry, name: [u8], mut me: Listed, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc } {
     if e.mounted { me.marks = me.marks | MOUNT; return }
-    let mark = mark_of(name)
-    me.marks = me.marks | mark
-    if mark == GIT && e.regular && (e.flags & DATALESS) == 0 && linked_tree(dir) { me.marks = me.marks | LINKED }
+    let here = (e.flags & DATALESS) == 0
+    let mark = mark_of(name, e.regular)
+    if mark != CACHE_TAG || e.regular && here && valid_cache_tag(dir, e.ino) { me.marks = me.marks | mark }
+    if mark == GIT && e.regular && here && linked_tree(dir) { me.marks = me.marks | LINKED }
+    if !here {
+        me.marks = me.marks | OFFLINE
+        if e.dir { return }
+    }
     if e.dir {
-        if (e.flags & DATALESS) != 0 { return }
         let id = s.next_id.fetch_add(1, .Relaxed)
         out.add_kid(id, name, true, 0, 0)
-        mine.push(Work { id, path: path_of(job, name) })
+        mine.push(Work { id, path: path_of(job, name), identity: FolderId { device: e.device, ino: e.ino, seconds: e.modified, nanos: e.nanos } })
         return
     }
     me.files += 1
@@ -342,7 +377,7 @@ priv fn Scan.add_entry(s: Scan, job: Work, dir: std.os.DirFd, e: Entry, name: [u
     } else if !shared { me.loose += e.bytes }
     // On APFS, inodes and clone IDs come from the same counter of the volume. A file's first
     // clone ID is its inode, so the two never name different files.
-    if shared && e.bytes > 0 { out.links.push(Link { dev: e.dev, shared: if e.clones > 1 { e.clone_id } else { e.ino }, id, bytes: e.bytes }) }
+    if shared && e.bytes > 0 { out.links.push(Link { dev: e.device, shared: if e.clones > 1 { e.clone_id } else { e.ino }, id, bytes: e.bytes }) }
 }
 
 fn Batch.add_kid(mut b: Batch, id: u32, name: [u8], dir: bool, bytes: u64, newest: u32) {
@@ -351,17 +386,38 @@ fn Batch.add_kid(mut b: Batch, id: u32, name: [u8], dir: bool, bytes: u64, newes
     b.kids.push(Kid { id, name_at, name_len: name.len.to_u16(), dir, bytes, newest })
 }
 
+// A marker may become a FIFO between enumeration and open.
+priv fn marker_flags() -> i32 {
+    let nonblock: i32 = if std.os.linux() { 0x800 } else if std.os.target_os() == 1 { 4 } else { 0 }
+    std.os.o_nofollow() | nonblock
+}
+
 // A main checkout has a directory. A submodule normally points into modules/.
 // Read at most one small marker, relative to the same directory we just listed.
 priv fn linked_tree(dir: std.os.DirFd) -> bool needs { std.os.Libc } {
     try {
-        let nonblock: i32 = if std.os.linux() { 0x800 } else if std.os.target_os() == 1 { 4 } else { 0 } // O_NONBLOCK
-        let file = dir.open_at_bytes(".git", std.os.o_nofollow() | nonblock, 0)?
+        let file = dir.open_at_bytes(".git", marker_flags(), 0)?
         defer std.os.close_quiet(move file)
         let bytes = std.bytes.Bytes.zeroed(4096)
         let n = { let buf: [u8] = bytes.slice_mut(0, 4096); file.read(mut buf)? }
         let line = std.text.from_utf8_lossy(bytes.view_range(0, n)).trim()
         let parts = std.text.replace(line, "\\", "/").split("/")
         line.starts_with("gitdir: ") && parts.len() >= 3 && parts[parts.len() - 2] == "worktrees" && !line.contains("\n")
+    } catch { std.os.Errno { .. } => false }
+}
+
+/// Only the fixed header is significant. See https://bford.info/cachedir/
+priv fn valid_cache_tag(dir: std.os.DirFd, ino: u64) -> bool needs { std.os.Libc } {
+    let header = "Signature: 8a477f597d28d172789f06886806bc55"
+    try {
+        let file = dir.open_at_bytes("CACHEDIR.TAG", marker_flags(), 0)?
+        defer std.os.close_quiet(move file)
+        // Recheck the opened file, since the name can change after enumeration.
+        let st = file.fstat()?
+        if ino == 0 || std.sys.stat_ino(st) != ino || (std.sys.stat_mode(st) & 0xF000) != 0x8000 { return false }
+        if std.os.target_os() == 1 && (std.sys.stat_flags(st) & DATALESS) != 0 { return false }
+        let bytes = std.bytes.Bytes.zeroed(header.len())
+        let n = { let buf: [u8] = bytes.slice_mut(0, header.len()); file.read(mut buf)? }
+        n == header.len() && same(bytes.view_of(), header)
     } catch { std.os.Errno { .. } => false }
 }
