@@ -728,6 +728,14 @@ test "programs of a Linux system are not project output" {
     layer.merge(named(1, [], CACHE_TAG))
     layer.merge(named(2, [], GIT | LINKED))
     assert layer.items.is_empty() && layer.trees.is_empty()
+    // Some systems keep the home folders in /var.
+    assert Disk.new("/var/home/me", 0).nodes[0].role == PROJECT
+    let var = Disk.new("/", 0)
+    var.merge(named(0, [("var", 1)], 0))
+    var.merge(named(1, [("home", 2), ("lib", 3)], 0))
+    var.merge(named(2, [], 0))
+    var.merge(named(3, [], 0))
+    assert var.nodes[2].role == PROJECT && var.nodes[3].role == INSTALLED
 }
 
 test "a checkout in a hidden folder is a project when the scan starts there" {

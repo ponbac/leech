@@ -121,10 +121,12 @@ priv fn Disk.judge(mut d: Disk, node: u32) {
     let i = node.to_u64()
     if d.nodes[i].role == INSIDE { return }
     let p = d.nodes[i].parent
-    if d.nodes[p.to_u64()].role == INSTALLED || p == 0 && d.root == "/" && linux_system("/${d.name(node)}") { d.nodes[i].role = INSTALLED; return }
+    // Some systems keep the home folders in /var/home.
+    let homes = d.nodes[p.to_u64()].role == INSTALLED && d.name(node) == "home" && d.path(node) == "/var/home"
+    if !homes && (d.nodes[p.to_u64()].role == INSTALLED || p == 0 && d.root == "/" && linux_system("/${d.name(node)}")) { d.nodes[i].role = INSTALLED; return }
     // A real checkout may itself be named target, .next, or node_modules.
     if (d.nodes[i].marks & GIT) != 0 { d.nodes[i].role = PROJECT; return }
-    let project = d.nodes[p.to_u64()].role == PROJECT
+    let project = homes || d.nodes[p.to_u64()].role == PROJECT
     let name = d.name(node)
     let grand = if p == 0 { "" } else { d.name(d.nodes[p.to_u64()].parent) }
     if classify(name, d.name(p), grand, d.nodes[i].marks, d.nodes[p.to_u64()].marks, project) is .Some(kind) {
