@@ -3,9 +3,10 @@
 namespace leech
 
 /// Goes up when either side would misread the other.
-priv const PROTOCOL: u64 = 3
+priv const PROTOCOL: u64 = 4
 /// Comes before a scan, so that text from a login script is not taken for one.
-priv fn greeting() -> str { "leech scan $PROTOCOL\n" }
+priv const HELLO: str = "leech scan "
+priv fn greeting() -> str { "$HELLO$PROTOCOL\n" }
 
 /// The host and the folder in `[user@]host:[folder]`, or nothing for a path on this machine. One
 /// letter before the colon is a Windows drive.
@@ -16,51 +17,32 @@ fn remote_of(word: str) -> Option<(str, str)> {
     .Some((host, if at + 1 == word.len() { "/" } else { word[at + 1..word.len()].clone() }))
 }
 
-/// `ssh` never asks for anything, because Leech has no terminal to ask in once its window is open.
-priv fn agent_on(host: str, task: str, path: str) -> std.sys.Command {
+/// `ssh` never asks for anything, because Leech has no terminal to ask in.
+priv fn agent_on(host: str, folder: str) -> std.sys.Command {
     let cmd = std.sys.command("ssh")
-    let script = "PATH=\"$$HOME/.local/bin:$$PATH\"; exec leech agent $task ${std.os.shell_quote(path)}"
+    let script = "PATH=\"$$HOME/.local/bin:$$PATH\"; exec leech agent scan ${std.os.shell_quote(folder)}"
     for a in ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", host.clone(), "sh -c ${std.os.shell_quote(script)}"] { std.sys.arg(mut cmd, a) }
     cmd
 }
 
-/// Asks before the window opens, so that a wrong name or a missing Leech ends in the terminal.
-fn ask_machine(host: str, path: str) -> Result<Machine, str> needs { std.sys.Process } {
-    let cmd = agent_on(host, "machine", path)
-    std.sys.timeout(mut cmd, 30_000_000_000)
-    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return .Err { error: "ssh to $host did not start or did not answer" } }
-    if out.status is .Code { code: 127 } { return .Err { error: "Leech is not on $host. Put a headless build in ~/.local/bin there" } }
-    if !(out.status is .Code { code: 0 }) { return .Err { error: ssh_problem(host, out.stderr) } }
-    let m = try { std.json.decode<Machine>(out.stdout)? } catch { std.json.Bad { .. } => return .Err { error: "Cannot read what $host sent. Its Leech may be another version, or a login script prints text" } }
-    if m.protocol != PROTOCOL { return .Err { error: "$host has another version of Leech. Build both from the same source" } }
-    .Ok { value: move m }
+/// The last thing that `ssh` said. Never nothing, because that would mean that the scan is complete.
+fn ssh_problem(stderr: str) -> str {
+    let last = ""
+    for line in stderr.split("\n") { let text = one_line(line); if text != "" { last = move text } }
+    if last == "" { "The connection ended" } else { last }
 }
 
-priv fn ssh_problem(host: str, stderr: str) -> str {
-    let lines = stderr.trim().split("\n")
-    let last = lines[lines.len() - 1].trim()
-    if last == "" { "The connection to $host ended" } else { "$host: $last" }
-}
-
-/// `leech agent machine|scan PATH`, which `ssh` runs on the other machine.
+/// `leech agent scan FOLDER`, which `ssh` runs on the other machine.
 fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume } {
-    if args.len == 2 && args[0] == "scan" { return send_scan(args[1]) }
-    if args.len != 2 || args[0] != "machine" { std.sys.Stdio.eprintln("leech: `leech agent` is for a Leech on another machine"); return 2 }
-    let (home, typed) = (home_folder(), args[1].clone())
-    match this_machine(if typed == "~" || typed.starts_with("~/") { "$home${typed[1..typed.len()]}" } else { typed }, home) {
-        .Ok { value } => print(std.json.encode(value))
-        .Err { error } => { std.sys.Stdio.eprintln(error); 1 }
-    }
-}
-
-priv fn send_scan(root: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder } {
+    if args.len != 2 || args[0] != "scan" { std.sys.Stdio.eprintln("leech: `leech agent` is for a Leech on another machine"); return 2 }
+    let m = match this_machine(args[1], home_folder()) { .Ok { value } => value, .Err { error } => { std.sys.Stdio.eprintln(error); return 1 } }
     let scan = Scan.new()
     defer (move scan).close()
     let counted = std.Set.new<(u64, u64)>()
-    let threads = std.bytes.of_str(std.json.encode(threads_below(t3_home(), root)))
-    let sent = send(std.bytes.of_str(greeting()).view_of()) && send_frame(threads.view_of())
+    let threads = threads_below(t3_home(), m.root)
+    let sent = send(std.bytes.of_str(greeting()).view_of()) && send_frame(std.bytes.of_str(std.json.encode(m)).view_of()) && send_frame(std.bytes.of_str(std.json.encode(threads)).view_of())
     scope {
-        let reader = fork { scan.run(root) }
+        let reader = fork { scan.run(m.root) }
         while sent {
             let .Some(b) = scan.next() else { break }
             let packed = b.packed(mut counted)
@@ -106,8 +88,11 @@ fn Batch.packed(b: Batch, mut counted: std.Set<(u64, u64)>) -> Vec<u8> {
 /// What has arrived so far. A `Disk` trusts its batches, so each one from another machine is
 /// checked here first.
 struct Arrived {
+    /// The time on this machine. What the other one says about it counts for nothing.
+    now: u32 = 0
     greeted: bool = false
-    /// Whether the threads are here, which come before the first folder.
+    /// Whether the machine and then the threads are here, which come before the first folder.
+    known: bool = false
     told: bool = false
     /// For every node, whether its parent named it and whether it was listed. A file counts as listed.
     seen: Vec<u8> = [SEEN_NAME]
@@ -117,7 +102,7 @@ struct Arrived {
     bytes: u64 = 0
 }
 
-enum Step { More, Found(Batch), End, Bad }
+enum Step { More, Machine(Machine), Found(Batch), End, Bad, Other }
 
 priv const SEEN_NAME: u8 = 1
 priv const SEEN_LIST: u8 = 2
@@ -127,14 +112,15 @@ priv const AHEAD: u64 = 1 << 23
 priv const MOST_BYTES: u64 = 1 << 60
 
 /// Reads the next frame of `data` from `at` on, and moves `at` behind it. A frame is a length in four
-/// bytes, and then the threads as JSON or, in every later one, a packed batch. A length of zero says that the scan is complete. A
-/// folder can hold any number of others, so no length is too large. Only data that arrived takes up
-/// memory.
+/// bytes, and then JSON for the machine and for its threads or, in every later one, a packed batch. A
+/// length of zero says that the scan is complete. A folder can hold any number of others, so no length
+/// is too large. Only data that arrived takes up memory.
 fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
     if !a.greeted {
         let hello = greeting()
         if data.len < hello.len() { return .More }
-        if std.text.from_utf8_lossy(data[0..hello.len()]) != hello { return .Bad }
+        let said = std.text.from_utf8_lossy(data[0..hello.len()])
+        if said != hello { return if said.starts_with(HELLO) { .Other } else { .Bad } }
         a.greeted = true
         at = hello.len()
     }
@@ -144,6 +130,14 @@ fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
     if data.len - at - 4 < size { return .More }
     let from = at + 4
     at = from + size
+    if !a.known {
+        a.known = true
+        let m = try { std.json.decode<Machine>(std.text.from_utf8_lossy(data[from..at]))? } catch { std.json.Bad { .. } => return .Bad }
+        if !m.root.starts_with("/") || !is_plain(m.root) || !is_plain(m.place) { return .Bad }
+        if m.space.free > m.space.total { m.space = Space {} }
+        m.now = a.now
+        return .Machine(move m)
+    }
     if !a.told {
         a.told = true
         let threads = try { std.json.decode<Vec<Thread>>(std.text.from_utf8_lossy(data[from..at]))? } catch { std.json.Bad { .. } => return .Bad }
@@ -199,46 +193,98 @@ priv fn Arrived.mark(mut a: Arrived, id: u32, seen: u8) -> bool {
     true
 }
 
-/// Scans `root`, here or on `host`, and returns when all of it is in the channel. When the
-/// connection fails, the last batch says why. `t3` is where T3 Code is on this machine, or nothing to
-/// leave out its threads.
-pub fn Scan.read_from(s: Scan, host: str, root: str, t3: str) needs { std.tasks.Tasks, std.os.Libc, Folder, std.sys.Fs, std.sys.Process } {
-    if host == "" {
-        if t3 != "" { let _ = s.found.send(Batch { threads: threads_below(t3, root), ..Batch.new() }) }
-        s.run(root)
-        return
-    }
-    let lost = s.follow(host, root)
-    if lost != "" { let _ = s.found.send(Batch { lost, ..Batch.new() }) }
-    s.found.close()
+/// Where the readers tell the window what they find. Each of them has a turn, and ends when the mark of
+/// its place has another one.
+struct Line {
+    /// What to read, one for each reader that is started.
+    todo: std.sync.Channel<Reader>
+    news: std.sync.Channel<News>
+    marks: Vec<Mark>
+    /// The folders of the user and of T3 Code. A reader cannot look them up in the environment.
+    home: str
+    t3: str
+}
+struct Mark { turn: std.sync.Atomic<u32> }
+priv fn Mark.set(m: Mark, turn: u32) { m.turn.store(turn, .Release) }
+priv fn Mark.has(m: Mark, turn: u32) -> bool { m.turn.load(.Acquire) == turn }
+
+fn Line.new(home: str, t3: str) -> Line {
+    let l = Line { todo: std.sync.Channel.unbounded<Reader>(), news: std.sync.Channel.unbounded<News>(), marks: [], home: home.clone(), t3: t3.clone() }
+    for _ in 0..MOST_PLACES { l.marks.push(Mark { turn: std.sync.Atomic.new(0u32) }) }
+    l
+}
+
+/// Sets the turn that each reader has to be of.
+fn Line.want(l: Line, turns: [u32; 12]) { for i in 0..MOST_PLACES { l.marks[i].set(turns[i]) } }
+
+fn Line.close(move l: Line) {
+    let Line { todo, news, .. } = move l
+    (move todo).release()
+    (move news).release()
+}
+
+/// A place that has to be read, and the turn of its reader.
+struct Reader { slot: u64, turn: u32, host: str, folder: str }
+
+priv fn Reader.wanted(r: Reader, l: Line) -> bool { l.marks[r.slot].has(r.turn) }
+priv fn Reader.tell(r: Reader, l: Line, move what: Heard) { let _ = l.news.send(News { slot: r.slot, turn: r.turn, what: move what }) }
+
+/// Reads the next place, here or on another machine, and returns when the window has all of it.
+fn Line.read_next(l: Line) needs { std.tasks.Tasks, std.os.Libc, Folder, Volume, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process } {
+    let r = try { l.todo.recv()? } catch { std.sync.ChannelClosed {} => return }
+    let problem = if r.host == "" { r.read(l) } else { r.follow(l) }
+    r.tell(l, .End(problem))
 }
 
 /// Says why the scan is not complete, or nothing.
-priv fn Scan.follow(s: Scan, host: str, root: str) -> str needs { std.sys.Process } {
+priv fn Reader.read(r: Reader, l: Line) -> str needs { std.tasks.Tasks, std.os.Libc, Folder, Volume, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process } {
+    let m = match this_machine(r.folder, l.home) { .Ok { value } => value, .Err { error } => return error }
+    r.tell(l, .Machine(m.clone()))
+    r.tell(l, .Batch(Batch { threads: threads_below(l.t3, m.root), ..Batch.new() }))
+    let scan = Scan.new()
+    defer (move scan).close()
+    scope {
+        let work = fork { scan.run(m.root) }
+        while scan.next() is .Some(b) { if r.wanted(l) { r.tell(l, .Batch(move b)) } else { scan.cancel() } }
+        work.join_ok()
+    }
+    ""
+}
+
+/// Says why the scan is not complete, or nothing.
+priv fn Reader.follow(r: Reader, l: Line) -> str needs { std.sys.Clock, std.sys.Process } {
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
-    let ssh = try { std.sys.spawn_io(agent_on(host, "scan", root), options)? } catch { std.sys.IoError { .. } => return "ssh did not start" }
-    let arrived = Arrived {}
+    let ssh = try { std.sys.spawn_io(agent_on(r.host, r.folder), options)? } catch { std.sys.IoError { .. } => return "ssh did not start" }
+    let arrived = Arrived { now: seconds_now() }
     let data = std.bytes.Bytes.new()
-    while !s.stop.load(.Acquire) {
-        let got = try { ssh.read_stdout_within(mut data, 100_000_000)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { continue } else { 0 } }
-        if got == 0 {
+    let said = std.bytes.Bytes.new()
+    let link = ""
+    while r.wanted(l) {
+        let got: Option<u64> = try { .Some(ssh.read_stdout_within(mut data, 100_000_000)?) } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) } }
+        if got == Option.Some(0) {
             // `ssh` says why on the other pipe. Two seconds are enough, because it can stay open.
-            let said = std.bytes.Bytes.new()
-            for _ in 0u64..20 {
-                if s.stop.load(.Acquire) { break }
-                let more = try { ssh.read_stderr_within(mut said, 100_000_000)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { continue } else { 0 } }
-                if more == 0 { break }
-            }
+            for _ in 0u64..20 { if !r.wanted(l) || listen(mut ssh, mut said, 100_000_000) == Option.Some(0) { break } }
+            let code = try { ssh.wait_within(100_000_000)? } catch { std.sys.IoError { .. } => .None }
             (move ssh).abort()
-            return ssh_problem(host, std.text.from_utf8_lossy(said.view_of()))
+            if code is .Some(.Code { code: 127 }) { return "Leech is not there. Put a headless build in ~/.local/bin" }
+            return ssh_problem(std.text.from_utf8_lossy(said.view_of()))
+        }
+        if got.is_none() {
+            let _ = listen(mut ssh, mut said, 1_000_000)
+            // The connection of Tailscale waits until the user signed in.
+            let found = if arrived.greeted { "" } else { sign_in_link(std.text.from_utf8_lossy(said.view_of())) }
+            if found != "" && found != link { link = found.clone(); r.tell(l, .SignIn(found)) }
+            continue
         }
         let at: u64 = 0
         loop {
             match arrived.next(data.view_of(), mut at) {
                 .More => break
-                .Found(b) => { let _ = s.found.send(move b); continue() }
+                .Machine(m) => { r.tell(l, .Machine(move m)); continue() }
+                .Found(b) => { r.tell(l, .Batch(move b)); continue() }
                 .End => { (move ssh).abort(); return "" }
-                .Bad => { (move ssh).abort(); return "$host sent something that is not from Leech" }
+                .Bad => { (move ssh).abort(); return "It sent something that is not from Leech" }
+                .Other => { (move ssh).abort(); return "It has another version of Leech. Build both from the same source" }
             }
         }
         if at > 0 {
@@ -249,4 +295,35 @@ priv fn Scan.follow(s: Scan, host: str, root: str) -> str needs { std.sys.Proces
     }
     (move ssh).abort()
     ""
+}
+
+/// Reads what `ssh` says for the user, and keeps the end of it. None when it says nothing now, and zero
+/// when it will not say more.
+priv fn listen(mut ssh: std.sys.IoChild, mut said: std.bytes.Bytes, wait_ns: u64) -> Option<u64> {
+    let got: Option<u64> = try { .Some(ssh.read_stderr_within(mut said, wait_ns)?) } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) } }
+    if said.len() > 65536 {
+        let end = std.bytes.Bytes.with_capacity(4096)
+        end.push_bytes(said.view_range(said.len() - 4096, said.len()))
+        said = move end
+    }
+    got
+}
+
+/// Where Tailscale wants the user to sign in now, or nothing. No other link is ever offered, because the
+/// other machine can write what it likes.
+fn sign_in_link(text: str) -> str {
+    let start = "https://login.tailscale.com/a/"
+    let lines = text.split("\n")
+    // The rest of the last one can still be on its way.
+    let _ = lines.pop() catch { NotFound {} => return "" }
+    let link = ""
+    for line in lines {
+        for word in line.trim().split(" ") {
+            if !word.starts_with(start) || word.len() == start.len() || word.len() > start.len() + 64 { continue }
+            let good = true
+            for c in word[start.len()..word.len()].chars() { if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') { good = false } }
+            if good { link = word.clone() }
+        }
+    }
+    link
 }

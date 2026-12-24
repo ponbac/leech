@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Leech
+Comment=See what takes the space on your machines
+Exec=leech
+Icon=leech
+Categories=System;
+Keywords=disk;space;usage;cleanup;worktree;

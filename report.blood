@@ -196,7 +196,7 @@ priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
 }
 
 /// Everything below the path that the user typed, or nothing and a message.
-priv fn scanned(path: str, threads: Vec<Thread>) -> Option<Disk> needs { std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, std.os.Libc, Folder } {
+priv fn scanned(path: str, threads: Vec<Thread>) -> Option<Disk> needs { std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder } {
     let root = absolute(path)
     if !(std.sys.Fs.exists(root) ?? false) { std.sys.Stdio.eprintln("leech: $root does not exist"); return .None }
     let d = Disk.new(real_root(root), seconds_now())
@@ -208,10 +208,10 @@ priv fn scanned(path: str, threads: Vec<Thread>) -> Option<Disk> needs { std.sys
 }
 
 fn report(d: Disk, min: u64, older: u64) -> Report needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Volume } {
-    let mounts = linux_disks(d.root)
+    let mounts = linux_disks(d.root())
     let volumes: Vec<Drive> = []
     for m in one_per_pool(mounts) { let s = space_at(m.path); volumes.push(Drive { device: m.disk(), path: m.path.clone(), total: s.total, free: s.free }) }
-    if mounts.is_empty() { let s = space_of(d.root); volumes.push(Drive { device: "", path: d.root.clone(), total: s.total, free: s.free }) }
+    if mounts.is_empty() { let s = space_of(d.root()); volumes.push(Drive { device: "", path: d.root().clone(), total: s.total, free: s.free }) }
 
     let totals = Totals {}
     let items: Vec<Found> = []
@@ -245,8 +245,8 @@ fn report(d: Disk, min: u64, older: u64) -> Report needs { std.sys.Process, std.
     let trees = Total {}
     for it in d.items { if it.kind == .Tree && d.is_linked(it.node) { trees.count += 1; trees.bytes += d.size_of(it) } }
     Report {
-        schema: SCHEMA, root: usual_path(d.root), bytes: d.bytes(0), files: d.files, unreadable: d.denied, volumes, totals, items
-        folders: d.heavy(), large_files: d.large(min, older, taken), worktrees: trees, docker: docker(d.root, mut notes), notes
+        schema: SCHEMA, root: usual_path(d.root()), bytes: d.bytes(0), files: d.files, unreadable: d.denied, volumes, totals, items
+        folders: d.heavy(), large_files: d.large(min, older, taken), worktrees: trees, docker: docker(d.root(), mut notes), notes
     }
 }
 
@@ -334,7 +334,7 @@ fn tree_report(d: Disk, online: bool, threads: Result<Vec<Thread>, str>) -> Tree
     let totals = Totals {}
     for t in found { totals.add(t.verdict.level, t.bytes) }
     found.sort_by { (a: Tree, b: Tree) -> Ordering => b.bytes.cmp(a.bytes) }
-    TreeReport { schema: SCHEMA, root: usual_path(d.root), online, totals, worktrees: found }
+    TreeReport { schema: SCHEMA, root: usual_path(d.root()), online, totals, worktrees: found }
 }
 
 priv fn owners(threads: Result<Vec<Thread>, str>, path: str) -> Vec<Owner> {
@@ -399,8 +399,8 @@ priv fn state_uses(uses: Vec<ThreadUse>) -> Vec<StateUse> {
 
 /// The node of an absolute path, when the scan has it.
 fn Disk.find(d: Disk, path: str) -> Option<u32> {
-    let name = name_in(d.root, path)
-    if within(name, d.root) { d.find_from(0, name[(if d.root == "/" { 0 } else { d.root.len() })..name.len()].clone()) } else { .None }
+    let name = name_in(d.root(), path)
+    if within(name, d.root()) { d.find_from(0, name[(if d.root() == "/" { 0 } else { d.root().len() })..name.len()].clone()) } else { .None }
 }
 
 /// The node at `path` below the folder `node`.

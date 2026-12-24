@@ -103,7 +103,7 @@ priv fn put(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write(path, Vec.filled<u8>(FILE, 7))?
 }
 
-priv fn read_disk(root: str) -> Disk needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Process, Folder, std.sys.Clock } {
+priv fn read_disk(root: str) -> Disk needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder, std.sys.Clock } {
     let d = Disk.new(root, seconds_now())
     d.nodes[0].role = PROJECT // The test folder is in a hidden folder, which normally holds no projects.
     d.read()
@@ -169,6 +169,13 @@ test "sizes and ages read well" {
 }
 
 /// An app with one picked item of `kind`.
+/// The window with a disk of this machine that was read.
+priv fn shown(move d: Disk) -> App {
+    let p = first_places("", [], "/x")
+    p[0].state = .Ready
+    App { places: move p, disk: move d }
+}
+
 priv fn with_item(kind: Kind) -> App {
     let d = Disk.new("/x", 0)
     d.merge(one(0, 1, 0))
@@ -177,7 +184,7 @@ priv fn with_item(kind: Kind) -> App {
     d.items.push(Item { node: 1, kind })
     d.owner.insert(1, 0)
     d.measure(Filters {}, 0)
-    App { place: "/x", disk: move d, picked: .Some(1) }
+    App { picked: .Some(1), ..shown(move d) }
 }
 
 test "one press on Drain only arms it" {
@@ -245,20 +252,15 @@ test "the search field edits and clears the map" {
     let w = ui.Scene.open<Msg>(2048, a.w, a.h)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
-    w.input_with(mut a, .Down { x: 640.0, y: 170.0 }, draw, test_action)
-    w.input_with(mut a, .Up { x: 640.0, y: 170.0 }, draw, test_action)
-    w.input_with(mut a, .Commit { text: "NODE" }, draw, test_action)
+    w.input_with(mut a, .Down { x: 640.0, y: 170.0 }, draw, react)
+    w.input_with(mut a, .Up { x: 640.0, y: 170.0 }, draw, react)
+    w.input_with(mut a, .Commit { text: "NODE" }, draw, react)
     let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
     assert a.filters.query == "NODE" && a.results.len() == 1 && a.matches_only
-    w.input_with(mut a, .Commit { text: "xyz" }, draw, test_action)
+    w.input_with(mut a, .Commit { text: "xyz" }, draw, react)
     assert a.results.is_empty() && a.cells.is_empty()
     a.act(.ResetFilters)
     assert a.filters.query == "" && !a.matches_only && a.cells.len() == 1
-}
-
-priv fn test_action(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    a.act(msg)
-    move cmds
 }
 
 priv fn project_folders() -> App {
@@ -272,7 +274,7 @@ priv fn project_folders() -> App {
         d.nodes[i.to_u64()].role = BLOAT
         d.items.push(Item { node: i, kind: if i == 6 { .Python } else if i == 4 { .Rust } else { .Node } })
     }
-    let a = App { place: "/x", disk: move d }
+    let a = shown(move d)
     a.resize(900.0, 640.0)
     a.grew(false)
     move a
@@ -327,7 +329,7 @@ test "worktrees and their caches are separate scopes, Git checks are read only" 
         assert review_tree(path).remote_text() == "1 ahead of upstream · cached"
         put("$path/package.json")?
         put("$path/node_modules/main.js")?
-        let a = App { place: root.clone(), disk: read_disk(root) }
+        let a = shown(read_disk(root))
         a.resize(900.0, 640.0)
         a.act(.ResetFilters)
         assert a.disk.trees.len() == 1 && a.results.len() == 1
@@ -339,7 +341,7 @@ test "worktrees and their caches are separate scopes, Git checks are read only" 
         assert !a.armed && a.jobs.is_empty()
         a.act(.CheckTree(false))
         assert a.jobs.len() == 1 && a.waits(a.disk.trees[0])
-        a.take(.Checked { node: a.disk.trees[0], review: review_tree(path) })
+        a.take(.Checked { node: a.disk.trees[0], turn: 0, review: review_tree(path) })
         assert !a.waits(a.disk.trees[0])
         assert a.reviews.get_view(a.disk.trees[0]) is .Some(checked) && checked.verdict.text() == "Keep · Local changes or untracked files"
         a.act(.Show(.Cleanup))
@@ -379,9 +381,9 @@ test "the pointer stirs the liquid under it without a click and the waves settle
     let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
     let sh = ui.Window.headless(.Dark)
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
-    scene.input_with(mut a, .Move { x: 120.0, y: 145.0 }, draw, test_action)
+    scene.input_with(mut a, .Move { x: 120.0, y: 145.0 }, draw, react)
     assert a.cells[0].stir > 0.0 && a.cells[0].contact < 0.25
-    scene.input_with(mut a, .Move { x: 550.0, y: 145.0 }, draw, test_action)
+    scene.input_with(mut a, .Move { x: 550.0, y: 145.0 }, draw, react)
     assert a.cells[0].contact > 0.75
     let _ = a.advance(1.0 / 60.0)
     assert a.cells[0].wave[1].abs() > 0.0
@@ -392,7 +394,7 @@ test "the pointer stirs the liquid under it without a click and the waves settle
 }
 
 test "the cutaway projects and picks the same folder and folds back" {
-    let a = App { disk: Disk.new("/x", 0), place: "/x" }
+    let a = shown(Disk.new("/x", 0))
     a.disk.merge(one(0, 1, 0))
     a.disk.merge(one(1, 2, 9000000))
     a.disk.merge(one(2, NONE, 15000000))
@@ -441,9 +443,10 @@ test "the file trace respects cleanup filters and never arms a deletion" {
     a.act(.Replay)
     for _ in 0..110u64 { let _ = a.advance(0.02) }
     assert a.flow.open && !a.flow.paused && a.flow.spread == 1.0
+    a.places = first_places("", [], "/x")
     a.act(.Rescan)
     assert a.flow.open && a.flow.layers.is_empty() && a.flow.pinned == NONE
-    assert a.jobs.len() == 1 && a.jobs[0] is .Scan
+    assert a.jobs.len() == 1 && a.jobs[0] is .Read { slot: 0, turn: 1, .. }
 }
 
 test "the compact window keeps search and both map buttons accessible" {
@@ -454,23 +457,23 @@ test "the compact window keeps search and both map buttons accessible" {
     let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
     let sh = ui.Window.headless(.Dark)
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
-    scene.input_with(mut a, .Down { x: 535.0, y: 72.0 }, draw, test_action)
-    scene.input_with(mut a, .Up { x: 535.0, y: 72.0 }, draw, test_action)
+    scene.input_with(mut a, .Down { x: 535.0, y: 72.0 }, draw, react)
+    scene.input_with(mut a, .Up { x: 535.0, y: 72.0 }, draw, react)
     assert a.flow.open
     for _ in 0..60u64 { let _ = a.advance(0.02) }
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
-    scene.input_with(mut a, .Down { x: 640.0, y: 170.0 }, draw, test_action)
-    scene.input_with(mut a, .Up { x: 640.0, y: 170.0 }, draw, test_action)
-    scene.input_with(mut a, .Commit { text: "NODE" }, draw, test_action)
+    scene.input_with(mut a, .Down { x: 640.0, y: 170.0 }, draw, react)
+    scene.input_with(mut a, .Up { x: 640.0, y: 170.0 }, draw, react)
+    scene.input_with(mut a, .Commit { text: "NODE" }, draw, react)
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
     assert a.filters.query == "NODE" && a.flow.layers.len() == 1
-    scene.input_with(mut a, .Down { x: 491.0, y: 72.0 }, draw, test_action)
-    scene.input_with(mut a, .Up { x: 491.0, y: 72.0 }, draw, test_action)
+    scene.input_with(mut a, .Down { x: 491.0, y: 72.0 }, draw, react)
+    scene.input_with(mut a, .Up { x: 491.0, y: 72.0 }, draw, react)
     assert !a.flow.open && a.matches_only && a.filters.query == "NODE"
 }
 
 test "category fill follows relative size even when rows change order" {
-    let a = App { place: "/x", disk: Disk.new("/x", 0) }
+    let a = shown(Disk.new("/x", 0))
     a.flow.enabled = true
     let node = Kind.Node.ix()
     let rust = Kind.Rust.ix()
@@ -500,19 +503,19 @@ test "category hover stirs one bar and preserves click filtering" {
     let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
     let sh = ui.Window.headless(.Dark)
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
-    scene.input_with(mut a, .Move { x: 1260.0, y: 370.0 }, draw, test_action)
+    scene.input_with(mut a, .Move { x: 1260.0, y: 370.0 }, draw, react)
     let bar = a.bars[Kind.Node.ix()]
     assert bar.stir == 1.0 && bar.contact > 0.4 && bar.contact < 0.6
     assert a.filters.categories == 0 && a.bars[Kind.Rust.ix()].stir == 0.0
-    scene.input_with(mut a, .Down { x: 1260.0, y: 370.0 }, draw, test_action)
-    scene.input_with(mut a, .Up { x: 1260.0, y: 370.0 }, draw, test_action)
+    scene.input_with(mut a, .Down { x: 1260.0, y: 370.0 }, draw, react)
+    scene.input_with(mut a, .Up { x: 1260.0, y: 370.0 }, draw, react)
     assert a.filters.selects(Kind.Node.ix()) && a.matches_only && a.results.len() == 1
     for _ in 0..300u64 { let _ = a.advance(0.016) }
     assert a.bars[Kind.Node.ix()].stir == 0.0 && !a.advance(0.016)
 }
 
 test "This Mac clears the 3D file path at the root and inside a folder" {
-    let a = App { disk: Disk.new("/x", 0), place: "/", whole: true }
+    let a = shown(Disk.new("/x", 0))
     a.disk.merge(one(0, 1, 0))
     a.disk.merge(one(1, 2, 0))
     let b = Batch.new()
@@ -527,15 +530,13 @@ test "This Mac clears the 3D file path at the root and inside a folder" {
     assert a.focus == 0 && a.flow.pinned == 3
     let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
     let sh = ui.Window.headless(.Dark)
-    // Only macOS reserves 88 points for window controls.
-    let root_x: f32 = if std.os.target_os() == 1 { 220.0 } else { 132.0 }
     for focus in [0u32, 1u32] {
         if focus != 0 { a.act(.Go(focus)); a.act(.Trace(3)) }
         a.act(.FileLocation)
         assert a.picked == Option.Some(3u32)
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
-        scene.input_with(mut a, .Down { x: root_x, y: 25.0 }, draw, test_action)
-        scene.input_with(mut a, .Up { x: root_x, y: 25.0 }, draw, test_action)
+        scene.input_with(mut a, .Down { x: 30.0, y: 117.0 }, draw, react)
+        scene.input_with(mut a, .Up { x: 30.0, y: 117.0 }, draw, react)
         assert a.focus == 0 && a.picked.is_none() && !a.armed
         assert a.flow.open && a.flow.pinned == NONE && a.flow.layers.len() == 1
         a.act(.Size(1))
@@ -557,13 +558,13 @@ test "the compact cleanup card requires two button clicks to queue a move" {
     let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
     let sh = ui.Window.headless(.Dark)
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
-    scene.input_with(mut a, .Down { x: 700.0, y: 605.0 }, draw, test_action)
-    scene.input_with(mut a, .Up { x: 700.0, y: 605.0 }, draw, test_action)
+    scene.input_with(mut a, .Down { x: 700.0, y: 605.0 }, draw, react)
+    scene.input_with(mut a, .Up { x: 700.0, y: 605.0 }, draw, react)
     assert a.picked == Option.Some(1u32) && !a.armed && a.jobs.is_empty()
     for click in 0..2u64 {
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
-        scene.input_with(mut a, .Down { x: 680.0, y: 592.0 }, draw, test_action)
-        scene.input_with(mut a, .Up { x: 680.0, y: 592.0 }, draw, test_action)
+        scene.input_with(mut a, .Down { x: 680.0, y: 592.0 }, draw, react)
+        scene.input_with(mut a, .Up { x: 680.0, y: 592.0 }, draw, react)
         if click == 0 { assert a.armed && a.jobs.is_empty() }
     }
     assert a.jobs.len() == 1 && a.jobs[0] is .Trash { node: 1, .. }
@@ -616,8 +617,8 @@ test "compact checkboxes, review and confirmation queue each folder once and rep
     for point in [(592.0f32, 533.0f32), (592.0, 569.0), (840.0, 468.0), (780.0, 603.0)] {
         assert a.jobs.is_empty()
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
-        scene.input_with(mut a, .Down { x: point.0, y: point.1 }, draw, test_action)
-        scene.input_with(mut a, .Up { x: point.0, y: point.1 }, draw, test_action)
+        scene.input_with(mut a, .Down { x: point.0, y: point.1 }, draw, react)
+        scene.input_with(mut a, .Up { x: point.0, y: point.1 }, draw, react)
     }
     assert a.busy && a.bulk.pending == 2 && a.jobs.len() == 2
     assert a.jobs[0] is .Trash { node: 6, .. } && a.jobs[1] is .Trash { node: 5, .. }
@@ -718,7 +719,7 @@ test "programs of a Linux system are not project output" {
     assert d.nodes[7].role != BLOAT
     assert Disk.new("/usr/lib", 0).nodes[0].role == INSTALLED
     // The machine that has the files decides, not the one that shows them.
-    assert Disk.on("dev-1", false, "/usr/lib", 0).nodes[0].role == PROJECT
+    assert Disk.of(Source { host: "dev-1", root: "/usr/lib", place: "/usr/lib", linux: false }, 0).nodes[0].role == PROJECT
     // Nor do a tagged cache or a linked worktree there.
     let layer = Disk.new("/var", 0)
     layer.merge(named(0, [("cache", 1), ("tree", 2)], 0))
@@ -1021,7 +1022,7 @@ priv fn with_threads(threads: Vec<Thread>) -> App {
         b.listed[0].newest = day * 86400
         d.merge(move b)
     }
-    let a = App { place: "/x", disk: move d }
+    let a = shown(move d)
     a.resize(1440.0, 900.0)
     a.grew(false)
     a
@@ -1134,7 +1135,7 @@ test "Cleanup finds the packages of a project by the thread it was made for" {
     let node = named(2, [], 0)
     node.listed[0].loose = 30_000_000
     d.merge(move node)
-    let a = App { place: "/x", disk: move d }
+    let a = shown(move d)
     a.resize(1440.0, 900.0)
     a.grew(false)
     assert a.listing() == [2] && a.name_at(2) == "Fix the billing"
@@ -1145,13 +1146,13 @@ test "Cleanup finds the packages of a project by the thread it was made for" {
 }
 
 test "a tab that is chosen during the scan has its list at the end" {
-    let a = App { place: "/x", disk: Disk.new("/x", 40 * 86400), reading: true, busy: true }
+    let a = App { disk: Disk.new("/x", 40 * 86400), reading: true, places: first_places("", [], "/x") }
     a.resize(900.0, 640.0)
     a.picked = .Some(0)
     a.act(.Show(.Threads))
     assert a.filters.shelf == .Threads && a.listed() && !a.matches_only && a.results.is_empty() && a.picked.is_none()
     let done = three_threads()
-    a.disk = done.disk.unread()
+    a.disk = Disk.new("/x", 40 * 86400)
     a.disk.threads = done.disk.threads.clone()
     let root = named(0, [("one", 1)], 0)
     a.disk.merge(move root)
@@ -1180,7 +1181,7 @@ test "a long list scrolls within its ends, opens the row that was clicked and le
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
     // The list is 500 points high with its titles, and each row 42.
     assert a.results.len() == 300 && a.scroll_end() == 300.0 * 42.0 - 466.0 && a.in_sight() == (0, 12)
-    scene.input_with(mut a, .Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: 84.0 }, draw, test_action)
+    scene.input_with(mut a, .Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: 84.0 }, draw, react)
     assert a.scrolled() == 84.0 && a.in_sight() == (2, 14)
     a.act(.Scroll(-1000.0))
     assert a.scrolled() == 0.0
@@ -1206,8 +1207,8 @@ test "a long list scrolls within its ends, opens the row that was clicked and le
         assert a.lists_threads()
         scene.invalidate()
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
-        scene.input_with(mut a, .Down { x, y }, draw, test_action)
-        scene.input_with(mut a, .Up { x, y }, draw, test_action)
+        scene.input_with(mut a, .Down { x, y }, draw, react)
+        scene.input_with(mut a, .Up { x, y }, draw, react)
         assert a.jobs.len() == 1 && a.jobs[0] is .Open { link } && link == "t3code://threads/m/t$row"
     }
     assert a.filters.thread == Option.Some(row) && a.scrolled() == 0.0 && a.results.len() == 1
@@ -1225,7 +1226,7 @@ test "what is safe can come first, and a view stays with its tab" {
     assert a.listing() == [1, 2, 3, 5]
     a.act(.Pick(5))
     a.act(.CheckTree(false))
-    a.take(.Checked { node: 5, review: Review { branch: "b", kept_by: ["b"], thread_state: .Some(.Settled), local: .Clean, remote: .Nowhere, home: "/x/main/.git" } })
+    a.take(.Checked { node: 5, turn: 0, review: Review { branch: "b", kept_by: ["b"], thread_state: .Some(.Settled), local: .Clean, remote: .Nowhere, home: "/x/main/.git" } })
     assert a.listing() == [5, 1, 2, 3]
     a.act(.Show(.Cleanup))
     assert a.order == .Size && !a.listed()
@@ -1310,7 +1311,7 @@ test "a worktree is in line for one check, and its result ends with a folder in 
     a.act(.Show(.Worktrees))
     for node in [3u32, 1, 3, 1] { a.act(.Pick(node)); a.act(.CheckTree(false)) }
     assert a.checking == [3] && a.unchecked.len() == 1
-    for node in [3u32, 1] { a.take(.Checked { node, review: Review { branch: "b", local: .Clean } }) }
+    for node in [3u32, 1] { a.take(.Checked { node, turn: 0, review: Review { branch: "b", local: .Clean } }) }
     assert a.checking.is_empty() && a.checked == 2
     a.act(.Show(.Cleanup))
     a.take(.Trashed { node: 6, problem: "" })
@@ -1379,7 +1380,7 @@ test "a worktree that the filters leave out is not in the total of the one aroun
     inner.add_kid(3, std.bytes.of_str("film").view_of(), false, 300_000_000, 0)
     inner.listed.push(Listed { id: 2, loose: 0, files: 1, newest: 0, marks: GIT | LINKED, kids_at: 0, kids_end: 1, links_at: 0 })
     d.merge(move inner)
-    let a = App { place: "/x", disk: move d }
+    let a = shown(move d)
     a.resize(1440.0, 900.0)
     a.grew(false)
     a.act(.Show(.Worktrees))
@@ -1399,13 +1400,13 @@ test "all worktrees in the list are checked in turns" {
     a.act(.Show(.Threads))
     a.act(.CheckAll)
     // Not the folder without Git, and `free` belongs to no thread.
-    let .Check { asks } = a.jobs[0].clone() else { assert false; return }
+    let .Check { asks, turn: 0 } = a.jobs[0].clone() else { assert false; return }
     assert a.jobs.len() == 1 && asks.len() == 3 && asks[0].path == "/x/one" && !asks[0].online
     a.act(.Rescan)
     assert !a.reading
     a.jobs.clear()
     let done = Review { branch: "b", kept_by: ["b"], thread_state: .Some(.Settled), local: .Clean, remote: .Nowhere, home: "/x/main/.git" }
-    for k in asks { a.take(.Checked { node: k.node, review: Review { thread_state: .Some(if k.node == 2 { .Open } else { .Settled }), ..done.clone() } }) }
+    for k in asks { a.take(.Checked { node: k.node, turn: 0, review: Review { thread_state: .Some(if k.node == 2 { .Open } else { .Settled }), ..done.clone() } }) }
     assert a.checking.is_empty() && a.jobs.is_empty()
     assert a.trees == 3 && a.checked == 3
     assert a.safe.count == 2 && a.safe.bytes == 34_000_000 && a.safe_bytes(0) == 30_000_000 && a.safe_bytes(2) == 4_000_000
@@ -1420,11 +1421,11 @@ test "all worktrees in the list are checked in turns" {
     a.act(.Sort(.Safe))
     a.results.reverse()
     let rows = a.results.clone()
-    a.take(.Checked { node: 1, review: done.clone() })
+    a.take(.Checked { node: 1, turn: 0, review: done.clone() })
     assert a.checking.len() == 40 - TOGETHER && a.unchecked.is_empty() && a.results == rows
     a.unchecked.push(Ask { node: 1, path: "/x/one", online: false })
     a.act(.StopChecks)
-    a.take(.Checked { node: 1, review: done.clone() })
+    a.take(.Checked { node: 1, turn: 0, review: done.clone() })
     assert a.checking.is_empty() && a.jobs.len() == 2
     a.act(.Rescan)
     assert a.reading && a.reviews.is_empty()
@@ -1550,22 +1551,25 @@ test "a scan from another machine makes the same tree" {
     for i in 0..far.nodes.len() { let (f, l) = (far.nodes[i], local.nodes[i]); assert f.bytes == l.bytes && f.marks == l.marks && f.role == l.role && f.newest == l.newest }
 }
 
-priv fn told(list: Vec<Thread>) -> std.bytes.Bytes {
-    let threads = std.json.encode(list)
+priv fn framed(json: str) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
-    out.push_u32_le(threads.len().to_u32())
-    out.push_str(threads)
+    out.push_u32_le(json.len().to_u32())
+    out.push_str(json)
     out
 }
+
+priv fn told(list: Vec<Thread>) -> std.bytes.Bytes { framed(std.json.encode(list)) }
+
+priv fn machine() -> Machine { Machine { root: "/x", place: "~", whole: false, now: 0, linux: true, space: Space { total: 9, free: 4 } } }
 
 test "threads from another machine have one line and full paths" {
     for (folder, agent, good) in [("/x/app", "/x/b", true), ("", "/x/b", false), ("app", "/x/b", false), ("/x/app", "b", false)] {
         let t = thread("a", .Open, [folder.clone()], [])
         t.owner.title = "a\nb"
         t.agents = [Agent { id: "s", title: "c\nd", folder: agent.clone() }]
-        let a = Arrived { greeted: true }
+        let a = Arrived { greeted: true, known: true }
         let at: u64 = 0
-        let step = a.next(told([t]).view_of(), mut at)
+        let step = a.next(told([t.clone()]).view_of(), mut at)
         assert if step is .Found(b) { good && b.threads[0].owner.title == "a b" && b.threads[0].agents[0].title == "c d" } else { !good && step is .Bad }
     }
 }
@@ -1574,6 +1578,7 @@ test "threads from another machine have one line and full paths" {
 priv fn stream(batches: Vec<Batch>, tail: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_str(greeting())
+    out.push_bytes(framed(std.json.encode(machine())).view_of())
     out.push_bytes(told([thread("a", .Open, ["/x/app"], [])]).view_of())
     for b in batches {
         let packed = sent(b)
@@ -1595,7 +1600,9 @@ priv fn steps(data: [u8], size: u64) -> str {
             .More => { if have == data.len { out.push("+"); return out }; have = std.num.min(have + size, data.len) }
             .Found(b) => out.push(if b.threads.is_empty() { "f" } else { "t" })
             .End => { out.push("."); return out }
+            .Machine(_) => out.push("m")
             .Bad => { out.push("!"); return out }
+            .Other => { out.push("?"); return out }
         }
         continue()
     }
@@ -1603,19 +1610,31 @@ priv fn steps(data: [u8], size: u64) -> str {
 
 test "a scan from another machine is complete only when every folder arrived" {
     let all = stream([named(0, [("app", 1)], 0), named(1, [], 0)], [0, 0, 0, 0])
-    for size in [1u64, 7, 1000] { assert steps(all.view_of(), size) == "tff." }
+    for size in [1u64, 7, 1000] { assert steps(all.view_of(), size) == "mtff." }
     // The connection ends early.
-    assert steps(stream([named(0, [("app", 1)], 0)], [9, 0]).view_of(), 1000) == "tf+"
+    assert steps(stream([named(0, [("app", 1)], 0)], [9, 0]).view_of(), 1000) == "mtf+"
     // It says that it is complete and is not.
-    assert steps(stream([named(0, [("app", 1)], 0)], [0, 0, 0, 0]).view_of(), 1000) == "tf!"
-    assert steps(stream([], [0, 0, 0, 0]).view_of(), 1000) == "t!"
+    assert steps(stream([named(0, [("app", 1)], 0)], [0, 0, 0, 0]).view_of(), 1000) == "mtf!"
+    assert steps(stream([], [0, 0, 0, 0]).view_of(), 1000) == "mt!"
     // As many folders are listed as named, but not the same ones.
     let mixed = named(0, [("app", 1), ("a.iso", 2)], 0)
     mixed.kids[1].dir = false
-    assert steps(stream([mixed, named(2, [], 0)], [0, 0, 0, 0]).view_of(), 1000) == "tf!"
-    assert steps(stream([named(0, [("app", 1)], 0), named(2, [], 0)], [0, 0, 0, 0]).view_of(), 1000) == "tff!"
+    assert steps(stream([mixed, named(2, [], 0)], [0, 0, 0, 0]).view_of(), 1000) == "mtf!"
+    assert steps(stream([named(0, [("app", 1)], 0), named(2, [], 0)], [0, 0, 0, 0]).view_of(), 1000) == "mtff!"
     // A login script.
     assert steps(std.bytes.of_str("Welcome to dev-1, the server\n").view_of(), 1000) == "!"
+    // Another version of Leech.
+    assert steps(std.bytes.of_str("leech scan 3\n").view_of(), 1000) == "?"
+}
+
+test "another machine says who it is before a scan" {
+    for (m, good) in [(machine(), true), (Machine { root: "x", ..machine() }, false), (Machine { root: "/x\ny", ..machine() }, false), (Machine { place: "\u{1b}[2J", ..machine() }, false)] {
+        let a = Arrived { greeted: true, now: 7 }
+        let at: u64 = 0
+        let step = a.next(framed(std.json.encode(m)).view_of(), mut at)
+        // Its clock can be wrong, and would then say that nothing here changed lately.
+        assert if step is .Machine(got) { good && got.root == "/x" && got.space.free == 4 && got.now == 7 } else { !good && step is .Bad }
+    }
 }
 
 test "a batch that does not fit the tree is refused" {
@@ -1642,7 +1661,7 @@ test "a batch that does not fit the tree is refused" {
 
 test "nothing on another machine can be moved or opened" {
     let a = project_folders()
-    a.disk.host = "dev-1"
+    a.disk.parts[0].host = "dev-1"
     a.act(.ToggleFolder(2))
     a.act(.Pick(2))
     a.act(.Drain)
@@ -1658,9 +1677,316 @@ test "nothing on another machine can be moved or opened" {
     a.act(.CheckTree(true))
     a.act(.CheckAll)
     assert a.jobs.is_empty()
-    // Another scan reads the same machine, and forgets why the last one ended.
-    a.disk.merge(Batch { lost: "The connection ended", ..Batch.new() })
-    assert a.disk.lost != ""
+}
+
+test "a place is a folder here or on a host" {
+    for (text, host, folder) in [("dev-1", "dev-1", "~"), (" me@dev-1:~/.t3 ", "me@dev-1", "~/.t3"), ("dev-1:", "dev-1", "/"), ("~/dev", "", "~/dev"), ("/a  b", "", "/a  b")] {
+        assert place_named(text) == Option.Some((host.clone(), folder.clone()))
+    }
+    for text in ["", "x", "-oProxyCommand=x", "-o:/x", "a b", "a b:/x", "dev-1:/x\ny", "dev-1/x", "x\ty"] { assert place_named(text) is .None }
+}
+
+test "the file of the machines keeps what is ticked" {
+    let file = "[ ] ~/.t3\n[x] omarchy:~/.t3\nnonsense\n[x] -bad\n[ ] dev-1:/\n[ ] omarchy:/srv\n"
+    let all = first_places(file, [], "/")
+    // This machine comes first, and a machine has one folder.
+    assert file_text(all) == "[x] ~/.t3\n[ ] omarchy:/srv\n[ ] dev-1:/\n"
+    assert file_text(first_places("", [], "/")) == "[x] /\n"
+    // The command line ticks only what it names.
+    let all = first_places(file, [("dev-1", "~"), ("lap", "/x")], "/")
+    assert file_text(all) == "[ ] ~/.t3\n[x] dev-1:~\n[x] lap:/x\n[ ] omarchy:/srv\n"
+    for i in 0..all.len() { assert all[i].slot == i }
+    // There are only so many readers.
+    let most = ""
+    for i in 0..20u64 { most.push("[x] host$i\n") }
+    assert first_places(most, [], "/").len() == MOST_PLACES
+    // What the user asks for has its place first.
+    let all = first_places(most, [("new", "/srv")], "/")
+    assert all.len() == MOST_PLACES && all[1].host == "new" && all[1].on && !all[0].on && !all[2].on
+}
+
+test "a connection that ends always has a reason" {
+    for (said, why) in [("", "The connection ended"), ("no\r\nroute\r\n", "route"), ("no route\n\u{1b}\u{7}\n", "no route"), ("\u{7}", "The connection ended")] { assert ssh_problem(said) == why }
+}
+
+test "only a link of Tailscale is a place to sign in" {
+    let good = "https://login.tailscale.com/a/1a2B3c"
+    for text in ["# Tailscale SSH requires an additional check.\r\n# To authenticate, visit: $good\r\n", "$good\n"] { assert sign_in_link(text) == good }
+    // An older one does not work any more.
+    assert sign_in_link("https://login.tailscale.com/a/1\n$good\n") == good
+    // The rest of a line can still be on its way.
+    for text in ["", "visit: $good", "https://login.tailscale.com/a/\n", "$good/../x\n", "https://login.tailscale.com.evil.org/a/1\n", "http://login.tailscale.com/a/1\n", "x$good\n"] { assert sign_in_link(text) == "" }
+}
+
+/// What a reader says about a folder `/x` with these folders in it, in megabytes, of which `old` is a
+/// linked worktree and `cache` can go.
+priv fn App.hears(mut a: App, i: u64, kids: Vec<(str, u64)>, threads: Vec<Thread>) {
+    let (slot, turn) = (a.places[i].slot, a.turns[a.places[i].slot])
+    a.hear(News { slot, turn, what: .Machine(Machine { now: 40 * 86400, ..machine() }) })
+    let top: Vec<(str, u32)> = []
+    for k in 0..kids.len() { top.push((kids[k].0.clone(), k.to_u32() + 1)) }
+    let root = named(0, top, 0)
+    root.threads = threads.clone()
+    a.hear(News { slot, turn, what: .Batch(move root) })
+    for k in 0..kids.len() {
+        let b = named(k.to_u32() + 1, [], if kids[k].0 == "old" { GIT | LINKED } else if kids[k].0 == "cache" { CACHE_TAG } else { 0 })
+        b.listed[0].loose = kids[k].1 * 1_000_000
+        a.hear(News { slot, turn, what: .Batch(move b) })
+    }
+    a.hear(News { slot, turn, what: .End("") })
+}
+
+/// This machine with `~`, and `far`, both ticked and read.
+priv fn two_machines() -> App {
+    let a = App { places: first_places("[x] ~\n[x] far\n", [], "/"), keeps: true }
+    a.resize(1440.0, 900.0)
     a.act(.Rescan)
-    assert a.disk.host == "dev-1" && a.disk.lost == ""
+    let t = thread("t", .Settled, ["/x/old"], [])
+    t.owner.title = "Here"
+    a.hears(0, [("old", 30), ("cache", 20), ("own", 9)], [t.clone()])
+    t.owner.title = "Far"
+    a.hears(1, [("cache", 50), ("old", 40)], [t.clone()])
+    a
+}
+
+/// Every node of the window, with its path and size.
+priv fn App.tree(a: App) -> str {
+    let out = ""
+    for i in 0..a.disk.nodes.len().to_u32() { out.push("$i ${a.disk.path(i)} ${a.disk.bytes(i) / 1_000_000}\n") }
+    out
+}
+
+/// Draws the window, which looks up everything that it shows.
+priv fn App.seen(a: App) -> str {
+    let scene = ui.Scene.open<Msg>(4096, a.w, a.h)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    ""
+}
+
+test "several machines are one disk with a folder for each" {
+    let a = two_machines()
+    assert a.jobs.len() == 2 && a.jobs[1] is .Read { slot, turn, host, folder } && slot == 1 && turn == a.turns[1] && host == "far" && folder == "~"
+    assert !a.reading && !a.scanning() && a.disk.parts.len() == 2
+    assert a.disk.bytes(0) == 149_000_000 && a.disk.bytes(1) == 59_000_000 && a.disk.bytes(5) == 90_000_000
+    assert a.disk.name(5) == "far" && a.disk.name(6) == "cache" && a.disk.path(6) == "/x/cache" && a.disk.below(6) == "/cache" && a.disk.below(5) == ""
+    assert a.disk.is_top(1) && a.disk.is_top(5) && !a.disk.is_top(2) && !a.disk.is_remote(4) && a.disk.is_remote(5) && !a.disk.all_remote()
+    // The largest first, whatever machine it is on. Only what is here can go to the Trash.
+    assert a.listing() == [6, 3] && !a.disk.can_trash(6) && a.disk.can_trash(3)
+    a.act(.Show(.Worktrees))
+    assert a.listing() == [7, 2] && a.name_at(7) == "Far" && a.name_at(2) == "Here"
+    assert a.can_check(a.disk.items[a.results[1].to_u64()]) && !a.can_check(a.disk.items[a.results[0].to_u64()])
+    a.act(.Show(.Threads))
+    assert a.results == [1, 0] && a.host_of_thread(1) == "far" && a.host_of_thread(0) == ""
+    // One machine on the map is a folder like any other.
+    a.act(.Go(5))
+    assert a.found() == 40_000_000
+    let _ = a.seen()
+    // All of a machine has a path too.
+    for p in mut a.disk.parts { p.place = "/" }
+    assert path_text(a, 1) == "/" && path_text(a, 5) == "far:/" && path_text(a, 6) == "far:/cache"
+}
+
+test "a tick shows and hides a machine without a new scan" {
+    let a = two_machines()
+    let both = a.tree()
+    a.jobs.clear()
+    a.act(.Pick(6))
+    a.act(.Tick(0))
+    // What was picked is still there, under another number.
+    assert a.disk.parts.len() == 1 && a.disk.parts[0].host == "far" && a.picked == Option.Some(1) && a.disk.path(1) == "/x/cache" && a.found() == 50_000_000
+    assert a.jobs.len() == 1 && a.jobs[0] is .Save { text } && text == "[ ] ~\n[x] far:~\n"
+    // The last one stays.
+    a.act(.Tick(1))
+    assert a.places[1].on && a.jobs.len() == 1
+    let _ = a.seen()
+    a.act(.Tick(0))
+    assert a.tree() == both && a.picked == Option.Some(6) && !a.reading && !a.jobs.any(|j: Job| -> bool { j is .Read { .. } })
+    // The folder of a machine that goes away is not open any more.
+    a.act(.Up)
+    a.act(.Go(5))
+    a.act(.Tick(1))
+    assert a.focus == 0 && a.disk.parts.len() == 1 && a.disk.parts[0].host == ""
+    let _ = a.seen()
+}
+
+test "a machine that is ready does not wait for the others" {
+    let a = App { places: first_places("[x] ~\n[x] far\n", [], "/") }
+    a.resize(900.0, 640.0)
+    a.act(.Rescan)
+    assert a.reading && a.disk.parts.is_empty()
+    let _ = a.seen()
+    let turn = a.turns[1]
+    a.hear(News { slot: 1, turn, what: .SignIn("https://login.tailscale.com/a/1") })
+    a.hears(0, [("cache", 20), ("own", 9), ("tmp", 1)], [])
+    assert !a.reading && a.scanning() && a.listing() == [1] && a.calls() == [1]
+    let map = a.map_size().1
+    let _ = a.advance(0.01)
+    assert a.map_size().1 == map - LINE_H
+    let _ = a.seen()
+    // The selection stays when the other one comes in.
+    a.act(.ToggleFolder(1))
+    a.hears(1, [("cache", 50)], [])
+    assert a.disk.parts.len() == 2 && a.bulk.nodes == [2] && a.disk.path(2) == "/x/cache" && a.calls().is_empty() && a.jobs.len() == 2
+    // Escape closes the field first.
+    a.act(.Typing(true))
+    a.act(.Up)
+    assert !a.typing && a.bulk.nodes == [2]
+}
+
+test "a tab that is chosen during a scan shows its matches, whichever machine is ready first" {
+    let a = App { places: first_places("[x] ~\n[x] far\n", [], "/") }
+    a.resize(1440.0, 900.0)
+    a.act(.Rescan)
+    a.hear(News { slot: 0, turn: a.turns[0], what: .Machine(machine()) })
+    a.act(.Show(.Worktrees))
+    a.hears(1, [("old", 40), ("own", 9)], [])
+    assert !a.reading && a.disk.parts[0].host == "far" && a.matches_only
+}
+
+test "a machine that fails says why and can be tried again" {
+    let a = two_machines()
+    a.act(.Rescan)
+    let old = a.turns[1]
+    a.hears(0, [("cache", 20)], [])
+    a.hear(News { slot: 1, turn: old, what: .End("no route") })
+    assert a.places[1].state == .Failed && a.places[1].problem == "no route" && !a.reading && a.disk.parts.len() == 1 && a.calls() == [1]
+    let _ = a.advance(0.01)
+    let _ = a.seen()
+    a.act(.Retry(1))
+    // News of the old turn is about nothing any more.
+    a.hear(News { slot: 1, turn: old, what: .Machine(machine()) })
+    a.hear(News { slot: 1, turn: old, what: .End("late") })
+    assert a.places[1].state == .Waiting && a.calls().is_empty() && !a.reading
+    a.hears(1, [("cache", 50)], [])
+    assert a.disk.parts.len() == 2 && a.found() == 70_000_000
+    // Nothing is left when all of them fail, and that is no scan.
+    a.act(.Rescan)
+    for slot in [0u64, 1] { a.hear(News { slot, turn: a.turns[slot], what: .End("gone") }) }
+    assert !a.reading && a.disk.parts.is_empty() && a.results.is_empty()
+    let _ = a.seen()
+}
+
+test "the user adds a machine and takes it off again" {
+    let a = two_machines()
+    a.jobs.clear()
+    a.act(.Typing(true))
+    a.act(.Type("a b"))
+    a.act(.AddPlace)
+    assert a.typing && a.places.len() == 2
+    a.act(.Up)
+    assert !a.typing
+    a.act(.Typing(true))
+    a.act(.Type("dev-1:/srv"))
+    a.act(.AddPlace)
+    assert !a.typing && a.places.len() == 3 && a.places[2].slot == 2 && a.places[2].state == .Waiting && !a.reading
+    assert a.jobs.len() == 2 && a.jobs[0] is .Read { host, folder, .. } && host == "dev-1" && folder == "/srv" && a.jobs[1] is .Save { .. }
+    a.hears(2, [("cache", 70)], [])
+    assert a.disk.parts.len() == 3 && a.found() == 140_000_000
+    // Another folder takes the place of the one that was read.
+    a.act(.Type("dev-1:/etc"))
+    a.act(.AddPlace)
+    assert a.places.len() == 3 && a.places[2].folder == "/etc" && a.disk.parts.len() == 2 && a.found() == 70_000_000
+    let _ = a.seen()
+    a.act(.Forget(2))
+    a.act(.Forget(0))
+    assert a.places.len() == 2
+    // Without the last ticked one this machine is ticked.
+    a.act(.Tick(0))
+    a.act(.Type("far:/etc"))
+    a.act(.AddPlace)
+    assert a.reading && a.disk.parts.is_empty() && a.cells.is_empty()
+    let _ = a.seen()
+    a.act(.Forget(1))
+    assert a.places.len() == 1 && a.places[0].on && !a.reading && a.disk.parts.len() == 1 && a.disk.parts[0].host == ""
+    // A new machine takes the free number, with a turn that no old reader has.
+    let turn = a.turns[1]
+    a.act(.Type("new"))
+    a.act(.AddPlace)
+    assert a.places[1].slot == 1 && a.turns[1] > turn
+}
+
+test "the plus opens a field that has the keys, and Enter adds the machine" {
+    let a = two_machines()
+    let scene = ui.Scene.open<Msg>(4096, a.w, a.h)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    let x = 16.0 + 135.0 + 4.0 + 2.0 * 182.0 + 15.0
+    scene.input_with(mut a, .Down { x, y: 26.0 }, draw, react)
+    scene.input_with(mut a, .Up { x, y: 26.0 }, draw, react)
+    assert a.typing
+    let _ = a.advance(0.01)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    scene.input_with(mut a, .Commit { text: "dev-1" }, draw, react)
+    assert a.typed == "dev-1" && a.filters.query == ""
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    scene.input_with(mut a, .Key { key: .Enter }, draw, react)
+    assert !a.typing && a.places.len() == 3 && a.places[2].host == "dev-1"
+}
+
+test "a machine can go off the list in the smallest window too" {
+    let a = App { places: first_places("[x] ~\n[x] far\n[ ] lap\n[ ] dev-1\n", [], "/") }
+    a.resize(900.0, 640.0)
+    a.act(.Typing(true))
+    let scene = ui.Scene.open<Msg>(4096, a.w, a.h)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    let x = 16.0 + 94.0 + 4.0 + 78.0 + 6.0 + 16.0
+    scene.input_with(mut a, .Down { x, y: 26.0 }, draw, react)
+    scene.input_with(mut a, .Up { x, y: 26.0 }, draw, react)
+    assert a.places.len() == 3 && a.places[1].host == "lap"
+}
+
+test "a window for one machine does not change the list" {
+    let a = App { places: first_places("[x] ~\n", [("far", "~")], "/") }
+    a.act(.Rescan)
+    a.act(.Tick(0))
+    a.act(.Type("dev-1"))
+    a.act(.AddPlace)
+    assert a.places.len() == 3 && !a.jobs.any(|j: Job| -> bool { j is .Save { .. } })
+}
+
+test "a machine that is ready while a folder goes to the Trash comes in after that" {
+    let a = two_machines()
+    a.act(.Rescan)
+    a.hears(0, [("cache", 20)], [])
+    a.act(.Pick(1))
+    a.act(.Drain)
+    a.act(.Drain)
+    a.hears(1, [("cache", 50)], [])
+    assert a.busy && a.disk.parts.len() == 1
+    a.take(.Trashed { node: 1, problem: "no room" })
+    assert a.disk.parts.len() == 2 && a.note == "no room"
+}
+
+test "a folder in the Trash is gone from its machine too, and a check finds its worktree" {
+    let a = two_machines()
+    a.jobs.clear()
+    a.act(.Pick(3))
+    a.act(.Drain)
+    a.act(.Drain)
+    assert a.jobs.len() == 1 && a.jobs[0] is .Trash { node, path } && node == 3 && path == "/x/cache"
+    // Nothing changes its number until the answer is here.
+    a.act(.Tick(1))
+    a.act(.Rescan)
+    assert a.disk.parts.len() == 2 && a.jobs.len() == 1
+    a.take(.Trashed { node: 3, problem: "" })
+    assert a.disk.bytes(1) == 39_000_000 && a.found() == 50_000_000
+    a.act(.Show(.Worktrees))
+    a.act(.CheckAll)
+    let .Check { asks, turn } = a.jobs[1].clone() else { assert false; return }
+    // The job has the number that the worktree has on this machine alone.
+    assert asks.len() == 1 && asks[0].node == 1 && a.checking == [2]
+    a.act(.Tick(1))
+    assert a.checking == [1] && a.disk.bytes(0) == 39_000_000
+    a.act(.Tick(1))
+    a.take(.Checked { node: 1, turn, review: Review { branch: "b", local: .Clean } })
+    assert a.checking.is_empty() && a.reviews.contains(2)
+    a.act(.Tick(1))
+    assert a.reviews.contains(1) && a.reviews.len() == 1
+    // A new scan has other numbers.
+    a.act(.Rescan)
+    a.hears(0, [("own", 5), ("old", 30)], [])
+    a.take(.Checked { node: 1, turn, review: Review { branch: "b", local: .Clean } })
+    assert a.reviews.is_empty()
 }

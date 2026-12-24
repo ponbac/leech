@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="blood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff5a62"/>
+      <stop offset=".45" stop-color="#e0142f"/>
+      <stop offset="1" stop-color="#6b0516"/>
+    </linearGradient>
+  </defs>
+  <path d="M128 14c10 38 74 88 74 148a74 74 0 0 1-148 0c0-60 64-110 74-148z" fill="url(#blood)" stroke="#ff8f8a" stroke-width="5"/>
+  <path d="M77 152c-7 34 10 58 34 66" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="9" stroke-linecap="round"/>
+</svg>

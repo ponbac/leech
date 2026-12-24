@@ -1,0 +1,282 @@
+/// The machines that the window can show. Each one is read into a disk of its own. The window shows
+/// that disk, or a joined copy when several are ticked.
+namespace leech
+
+/// The readers have this many marks that tell them to stop.
+const MOST_PLACES: u64 = 12
+
+@derive(Copy, Eq) enum ChoiceState { Off, Waiting, Reading, Ready, Failed }
+
+/// A folder on a machine. There is one for each machine, and this one comes first.
+struct Choice {
+    /// `[user@]host`, or nothing for this machine, and the folder as the user typed it.
+    host: str
+    folder: str
+    on: bool
+    /// Its number for the readers. This machine has 0.
+    slot: u64
+    state: ChoiceState = .Off
+    /// Why it failed.
+    problem: str = ""
+    /// Where to sign in, while the connection waits for that.
+    link: str = ""
+    space: Space = Space {}
+    began: f32 = 0.0
+    took: f32 = 0.0
+    /// What was read of it. The window has that itself while it shows nothing else.
+    disk: Disk = Disk.joined()
+}
+
+/// What a reader has to say about a place. News of an older turn is about a scan that nobody wants
+/// any more.
+struct News { slot: u64, turn: u32, what: Heard }
+enum Heard { Machine(Machine), Batch(Batch), SignIn(str), End(str) }
+
+/// The place that a user means with `[user@]host[:folder]` or with a folder of this machine.
+fn place_named(text: str) -> Option<(str, str)> {
+    let word = text.trim()
+    // Each place is one line of the file.
+    if !is_plain(word) { return .None }
+    if word.starts_with("/") || word.starts_with("~") { return .Some(("", word.clone())) }
+    if remote_of(word) is .Some(found) { return if found.0.contains(" ") { .None } else { .Some(found) } }
+    if word.contains(" ") { return .None }
+    for bad in ["/", ":"] { if word.contains(bad) { return .None } }
+    // One letter would be a drive of Windows in the file.
+    if word.len() < 2 || word.starts_with("-") { .None } else { .Some((word.clone(), "~")) }
+}
+
+/// The places for the window. When the user asked for some, those come first and only they are ticked.
+fn first_places(file: str, asked: Vec<(str, str)>, usual: str) -> Vec<Choice> {
+    let out: Vec<Choice> = [Choice { host: "", folder: usual.clone(), on: false, slot: 0 }]
+    for (host, folder) in asked { let _ = put_place(mut out, host, folder, true) }
+    for line in file.split("\n") {
+        let on = line.starts_with("[x] ")
+        if !on && !line.starts_with("[ ] ") { continue }
+        if place_named(line[4..line.len()].clone()) is .Some((host, folder)) && !asked.any(|p: (str, str)| -> bool { p.0 == host }) { let _ = put_place(mut out, host, folder, on && asked.is_empty()) }
+    }
+    if !out.any(|p: Choice| -> bool { p.on }) { out[0].on = true }
+    out
+}
+
+/// Adds a place, or changes the one of that machine. Nothing when there is no room for another.
+priv fn put_place(mut all: Vec<Choice>, host: str, folder: str, on: bool) -> Option<u64> {
+    for i in 0..all.len() { if all[i].host == host { all[i].folder = folder.clone(); all[i].on = on; return .Some(i) } }
+    for slot in 0..MOST_PLACES {
+        if all.any(|p: Choice| -> bool { p.slot == slot }) { continue }
+        all.push(Choice { host: host.clone(), folder: folder.clone(), on, slot })
+        return .Some(all.len() - 1)
+    }
+    .None
+}
+
+/// The file with the machines, one in each line.
+fn file_text(places: Vec<Choice>) -> str {
+    let out = ""
+    for p in places { out.push("${if p.on { "[x]" } else { "[ ]" }} ${if p.host == "" { p.folder } else { "${p.host}:${p.folder}" }}\n") }
+    out
+}
+
+fn App.place_of(a: App, host: str) -> Option<u64> {
+    for i in 0..a.places.len() { if a.places[i].host == host { return .Some(i) } }
+    .None
+}
+
+/// The part of the disk in the window that is `host`.
+fn App.part_on(a: App, host: str) -> Option<view Source> {
+    for p in a.disk.parts { if p.host == host { return .Some(p) } }
+    .None
+}
+
+/// The host of a folder or of a thread, or nothing for this machine.
+fn App.host_of(a: App, node: u32) -> str { if a.disk.part_of(node) is .Some(p) { p.host.clone() } else { "" } }
+fn App.host_of_thread(a: App, thread: u32) -> str {
+    let host = ""
+    for p in a.disk.parts { if thread >= p.thread { host = p.host.clone() } }
+    host
+}
+
+/// Whether a scan goes on, also of a machine that the window does not show yet.
+fn App.scanning(a: App) -> bool { a.places.any(|p: Choice| -> bool { p.state == .Waiting || p.state == .Reading }) }
+
+/// The places that need the user, each with a line above the map.
+fn App.calls(a: App) -> Vec<u64> { [i for i in 0..a.places.len() if a.places[i].link != "" || a.places[i].state == .Failed] }
+
+fn App.start(mut a: App, i: u64) {
+    a.stop(i)
+    let p: view Choice = a.places[i]
+    a.jobs.push(.Read { slot: p.slot, turn: a.turns[p.slot], host: p.host.clone(), folder: p.folder.clone() })
+    a.places[i].state = .Waiting
+    a.places[i].began = a.clock
+}
+
+/// Forgets what was read of a place. Its reader sees the new turn and ends.
+fn App.stop(mut a: App, i: u64) {
+    a.turns[a.places[i].slot] += 1
+    a.places[i].state = .Off
+    a.places[i].problem = ""
+    a.places[i].link = ""
+    a.places[i].disk = Disk.joined()
+}
+
+fn App.hear(mut a: App, move n: News) {
+    if n.turn != a.turns[n.slot] { return }
+    let i: u64 = 0
+    while a.places[i].slot != n.slot { i += 1 }
+    let shown = a.part_on(a.places[i].host).is_some()
+    match move n.what {
+        .Machine(m) => {
+            a.places[i].disk = Disk.of(Source { host: a.places[i].host.clone(), root: m.root.clone(), place: m.place.clone(), whole: m.whole, linux: m.linux }, m.now)
+            a.places[i].space = m.space
+            a.places[i].state = .Reading
+            a.places[i].link = ""
+            a.settle()
+        }
+        .Batch(b) => { if shown { a.disk.merge(move b); a.grew(true) } else { a.places[i].disk.merge(move b) } }
+        .SignIn(link) => { a.places[i].link = move link }
+        .End(problem) => {
+            a.places[i].took = a.clock - a.places[i].began
+            if problem != "" {
+                a.stop(i)
+                a.places[i].state = .Failed
+                a.places[i].problem = move problem
+            } else {
+                a.places[i].state = .Ready
+                if shown { a.took = a.places[i].took; a.grew(false) } else { a.places[i].disk.finish() }
+            }
+            a.settle()
+        }
+    }
+}
+
+/// Ticks a place, or takes the tick away. The last one stays ticked.
+fn App.tick(mut a: App, i: u64) {
+    if a.places[i].on {
+        let ticked = [p.slot for p in a.places if p.on]
+        if ticked.len() == 1 { return }
+        a.places[i].on = false
+        if a.places[i].state != .Ready { a.stop(i) }
+    } else {
+        a.places[i].on = true
+        if a.places[i].state != .Ready { a.start(i) }
+    }
+    a.places_changed()
+}
+
+/// What a button says about a place, below its name.
+fn App.place_text(a: App, i: u64) -> str {
+    let p: view Choice = a.places[i]
+    let shown = a.part_on(p.host)
+    match p.state {
+        .Off => p.folder.clone()
+        .Failed => "Failed"
+        .Waiting => if p.link != "" { "Sign in" } else { "Connecting…" }
+        .Reading => "${count_text(if shown.is_some() { a.disk.files } else { p.disk.files })} files…"
+        .Ready => "${size_text(if shown is .Some(q) { a.disk.bytes(q.node) } else { p.disk.bytes(0) })} · ${p.folder}"
+    }
+}
+
+/// Takes a machine off the list.
+fn App.forget(mut a: App, i: u64) {
+    if a.places[i].host == "" { return }
+    a.stop(i)
+    let _ = a.places.try_remove(i)
+    if !a.places.any(|p: Choice| -> bool { p.on }) { a.tick(0) } else { a.places_changed() }
+}
+
+/// Adds the machine that the user typed, and shows it.
+fn App.add_place(mut a: App) {
+    let .Some((host, folder)) = place_named(a.typed) else { return }
+    // What was read of that machine is of another folder.
+    if a.place_of(host) is .Some(i) { a.places[i].on = false; a.settle() }
+    let .Some(i) = put_place(mut a.places, host, folder, true) else { a.note = "There is no room for another machine."; return }
+    a.typed = ""
+    a.typing = false
+    a.start(i)
+    a.places_changed()
+}
+
+priv fn App.places_changed(mut a: App) {
+    if a.keeps { a.jobs.push(.Save { text: file_text(a.places) }) }
+    a.settle()
+}
+
+/// Reads every ticked machine again, and forgets the others until they are ticked.
+fn App.read_all(mut a: App) {
+    a.disk = Disk.joined()
+    for i in 0..a.places.len() { if a.places[i].on { a.start(i) } else { a.stop(i) } }
+}
+
+/// Shows the ticked machines that are read, or the first one that is being read when there is none.
+/// Nothing changes while a folder is on its way to the Trash, because the answer names a node.
+fn App.settle(mut a: App) {
+    if a.busy { return }
+    let want: Vec<u64> = [i for i in 0..a.places.len() if a.places[i].on && a.places[i].state == .Ready]
+    let live = want.is_empty()
+    if live {
+        for i in 0..a.places.len() {
+            if !a.places[i].on || a.places[i].state != .Reading { continue }
+            if want.is_empty() || a.part_on(a.places[i].host).is_some() { want = [i] }
+        }
+    }
+    let was = a.reading
+    a.reading = live && a.scanning()
+    let hosts: Vec<str> = [a.places[i].host.clone() for i in want]
+    let now: Vec<str> = [p.host.clone() for p in a.disk.parts]
+    if hosts == now { return }
+    let before = a.disk.parts.clone()
+    let old = std.mem.replace(mut a.disk, Disk.joined())
+    if before.len() == 1 {
+        if a.place_of(before[0].host) is .Some(i) { if a.places[i].state == .Ready || a.places[i].state == .Reading { a.places[i].disk = move old } }
+    }
+    if want.len() == 1 {
+        a.disk = std.mem.replace(mut a.places[want[0]].disk, Disk.joined())
+        a.took = a.places[want[0]].took
+    } else {
+        let all = Disk.joined()
+        for i in want { all.add(a.places[i].disk) }
+        all.sort()
+        a.disk = move all
+    }
+    a.space = Space {}
+    for i in want {
+        a.space.total = a.space.total.saturating_add(a.places[i].space.total)
+        a.space.free = a.space.free.saturating_add(a.places[i].space.free)
+    }
+    a.renumber(before)
+    let chosen = a.bulk.nodes.clone()
+    a.fresh_map()
+    // The tab can be another one since the scan began.
+    if was && !a.reading && a.filters.active() { a.matches_only = true }
+    if !a.reading { a.refilter() }
+    for node in chosen { if a.disk.can_trash(node) { a.bulk.nodes.push(node) } }
+    a.lay_out(true)
+}
+
+/// A node or a thread as the disk in the window numbers it now. None when its machine is not there
+/// any more.
+priv fn App.now_at(a: App, before: Vec<Source>, node: u32) -> Option<u32> {
+    for p in before {
+        if node < p.node || node >= p.end { continue }
+        return if a.part_on(p.host) is .Some(q) { .Some(node - p.node + q.node) } else { .None }
+    }
+    .None
+}
+
+/// Keeps the open folder, the picked and the selected ones, the open thread and the checks of Git
+/// through a change of the machines.
+priv fn App.renumber(mut a: App, before: Vec<Source>) {
+    let chosen = std.mem.replace(mut a.bulk.nodes, [])
+    for node in chosen { if a.now_at(before, node) is .Some(n) { a.bulk.nodes.push(n) } }
+    if a.focus != 0 { a.focus = a.now_at(before, a.focus) ?? 0 }
+    if a.picked is .Some(node) { a.picked = a.now_at(before, node) }
+    if a.filters.thread is .Some(t) {
+        a.filters.thread = .None
+        for p in before { if t >= p.thread { a.filters.thread = if a.part_on(p.host) is .Some(q) { .Some(t - p.thread + q.thread) } else { .None } } }
+    }
+    let reviews = std.mem.replace(mut a.reviews, std.Map.new())
+    for node in reviews.keys() { if a.now_at(before, node) is .Some(n) { if reviews.lookup(node) is .Some(r) { a.reviews.insert(n, r) } } }
+    let checking = std.mem.replace(mut a.checking, [])
+    for node in checking { if a.now_at(before, node) is .Some(n) { a.checking.push(n) } }
+    let unchecked = std.mem.replace(mut a.unchecked, [])
+    for u in unchecked { if a.now_at(before, u.node) is .Some(node) { a.unchecked.push(Ask { node, ..u.clone() }) } }
+}

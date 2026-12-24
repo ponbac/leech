@@ -19,10 +19,10 @@ priv fn font<M>(mut v: ui.View<M>, size: f32, face: u8, alpha: f32) -> ui.StyleI
     v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(ink(BONE, alpha)) })
 }
 
-@derive(Copy, Eq) priv enum Cut { Middle, Front }
+@derive(Copy, Eq) priv enum Cut { Middle, Front, End }
 
 /// Shortens `s` until it fits into `w` points. Folders next to each other often start alike and
-/// paths end with what matters, so the end always stays.
+/// paths end with what matters, so the end nearly always stays.
 priv fn fit<M>(mut v: ui.View<M>, s: str, w: f32, f: ui.Font, cut: Cut) -> str {
     let full = v.measure_text(s, f)
     if full <= w { return s.clone() }
@@ -30,8 +30,8 @@ priv fn fit<M>(mut v: ui.View<M>, s: str, w: f32, f: ui.Font, cut: Cut) -> str {
     for _ in s.chars() { count += 1 }
     if w <= 0.0 { return "" }
     let room = std.num.min(count, (count.to_f32() * w / full).to_u64())
-    while room >= 5 {
-        let front = if cut == .Front { 0 } else { (room - 1) / 2 }
+    while room >= (if cut == .End { 2 } else { 5 }) {
+        let front = match cut { .Front => 0, .Middle => (room - 1) / 2, .End => room - 1 }
         let back = room - 1 - front
         let out = ""
         let i: u64 = 0
@@ -54,8 +54,11 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'r' }, if std.os.linux() { ui.Mods { ctrl: true } } else { ui.Mods { cmd: true } }, .Rescan)
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BG, 1.0)) }) }) { mut v =>
         v.col("left", ui.Box { w: .Fixed(mw + PAD), h: .Fill, pad: ui.Insets { left: PAD } }) { mut v =>
-            crumbs(a, mut v, mw)
-            if a.listed() { full_list(a, mut v, mw, mh) } else {
+            header(a, mut v, mw)
+            for i in a.calls() { place_line(a, mut v, mw, i) }
+            if a.typing { typing_line(a, mut v, mw) }
+            if a.listed() { full_list(a, mut v, mw, a.list_h()) } else {
+                v.row("path", ui.Box { w: .Fixed(mw), h: .Fixed(PATH_H), align: .Center, gap: 2.0, style: v.style(ui.Style { clip_children: true }) }) { mut v => path_links(a, mut v, mw) }
                 v.stack("map", ui.Box { w: .Fixed(mw), h: .Fixed(mh), style: v.style(ui.Style { clip_children: true }) }) { mut v => map(a, mut v, mw, mh) }
                 v.on_input() { move e =>
                     match e.kind {
@@ -82,11 +85,10 @@ priv fn control(mut v: ui.View<Msg>, on: bool) -> ui.StyleId {
     })
 }
 
-priv fn crumbs(a: App, mut v: ui.View<Msg>, w: f32) {
+priv fn header(a: App, mut v: ui.View<Msg>, w: f32) {
     let buttons: f32 = if std.os.target_os() == 1 { BUTTONS_W } else { 0.0 }
     v.row("crumbs", ui.Box { h: .Fixed(TOP_H - 48.0), align: .Center, gap: 4.0, pad: ui.Insets { left: buttons } }) { mut v =>
         let brand: f32 = if w > 720.0 { 135.0 } else { 94.0 }
-        let trail = w - buttons - 80.0 - brand - 4.0
         v.stack("wordmark", ui.Box { w: .Fixed(brand), h: .Fixed(44.0) }) { mut v =>
             let wide = w > 720.0
             let s: f32 = if wide { 32.0 } else { 23.0 }
@@ -95,10 +97,14 @@ priv fn crumbs(a: App, mut v: ui.View<Msg>, w: f32) {
             } else { flat_drop(mut v, -3.0, 22.0 - s * 0.5, s, 1.0) }
             let _ = v.paint_text("Leech", ui.PaintText { at: ui.Rect.new(s, if wide { 1.0 } else { 7.0 }, brand - s, s + 10.0), color: ink(BONE, 1.0), font: ui.Font.sized(s, SERIF) })
         }
-        v.row("trail", ui.Box { w: .Fixed(trail), align: .Center, gap: 2.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-            path_links(a, mut v, trail)
+        let room = w - buttons - brand - 72.0 - 12.0
+        v.row("places", ui.Box { w: .Fixed(room), align: .Center, gap: 6.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            let each = std.num.min((room - 30.0) / a.places.len().to_f32() - 6.0, 176.0)
+            for i in 0..a.places.len() { place_button(a, mut v, i, each) }
+            v.button_box("add", "+", .Fixed(30.0), .Fixed(30.0), control(mut v, a.typing), .Typing(!a.typing))
         }
-        if !a.busy && a.checking.is_empty() { v.button_box("scan", "Rescan", .Fixed(72.0), .Fixed(26.0), control(mut v, false), .Rescan) }
+        v.space()
+        if !a.busy && !a.scanning() && a.checking.is_empty() { v.button_box("scan", "Rescan", .Fixed(72.0), .Fixed(26.0), control(mut v, false), .Rescan) }
     }
     v.row("tools", ui.Box { w: .Fixed(w), h: .Fixed(48.0), align: .Center, gap: 10.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
         let each: f32 = if w > 720.0 { 104.0 } else { 80.0 }
@@ -106,7 +112,7 @@ priv fn crumbs(a: App, mut v: ui.View<Msg>, w: f32) {
             v.button_box("cleanup", "Cleanup", .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Cleanup), .Show(.Cleanup))
             v.button_box("trees", "Worktrees", .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Worktrees), .Show(.Worktrees))
             // Only a machine with T3 Code has this one.
-            if !a.disk.threads.is_empty() { v.button_box("threads", "Threads", .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Threads), .Show(.Threads)) }
+            if !a.disk.threads.is_empty() || a.filters.shelf == .Threads { v.button_box("threads", "Threads", .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Threads), .Show(.Threads)) }
         }
         v.space()
         if a.reading {
@@ -119,6 +125,66 @@ priv fn crumbs(a: App, mut v: ui.View<Msg>, w: f32) {
             v.button_box("flat", "Map", .Fixed(44.0), .Fixed(28.0), control(mut v, !a.listed() && !a.flow.open), .ThreeD(false))
             if a.flow.enabled { v.button_box("flow", "3D", .Fixed(44.0), .Fixed(28.0), control(mut v, a.deep()), .ThreeD(true)) }
         }
+    }
+}
+
+/// A machine that can be shown. A click ticks it, or takes the tick away. It can go off the list when
+/// it is not ticked, and in any case while the user adds another one.
+priv fn place_button(a: App, mut v: ui.View<Msg>, i: u64, w: f32) {
+    let on = a.places[i].on
+    let s = v.style(ui.Style { radius: 8.0, bg: .Some(ink(if on { 0x3a2429 } else { SOLID }, 1.0)), hover_bg: .Some(ink(if on { 0x46292f } else { LIFTED }, 1.0)) })
+    v.row("place$i", ui.Box { w: .Fixed(w), h: .Fixed(38.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: s }) { mut v =>
+        v.on_click(.Tick(i))
+        let there = a.places[i].host != ""
+        // Without much room the colour alone says whether it is ticked.
+        let wide = w > 90.0
+        let mark = wide || a.typing && there
+        if a.typing && there { v.button_box("forget", "×", .Fixed(16.0), .Fixed(16.0), tick_box(mut v, false, 11.5), .Forget(i)) }
+        else if wide { v.button_box("tick", if on { "✓" } else { "" }, .Fixed(16.0), .Fixed(16.0), tick_box(mut v, on, 11.5), .Tick(i)) }
+        let extra = !on && there && !a.typing && wide
+        let room = std.num.max(w - (if mark { 40.0 } else { 16.0 }) - (if extra { 26.0 } else { 0.0 }), 0.0)
+        v.col("names", ui.Box { w: .Fixed(room), gap: 1.0 }) { mut v =>
+            v.text("name", fit(mut v, machine_name(a.places[i].host), room, ui.Font.sized(12.5, ui.FACE_SEMIBOLD), .End), font(mut v, 12.5, ui.FACE_SEMIBOLD, if on { 1.0 } else { 0.7 }))
+            v.text("about", fit(mut v, a.place_text(i), room, ui.Font.sized(10.5, ui.FACE_REGULAR), .End), font(mut v, 10.5, ui.FACE_REGULAR, 0.62))
+        }
+        if extra { v.button_box("forget", "×", .Fixed(18.0), .Fixed(18.0), control(mut v, false), .Forget(i)) }
+    }
+}
+
+/// What a machine needs from the user: a sign-in, or a decision after it failed.
+priv fn place_line(a: App, mut v: ui.View<Msg>, w: f32, i: u64) {
+    let p: view Choice = a.places[i]
+    let name = machine_name(p.host)
+    line_box(mut v, "line$i", w) { mut v =>
+        let f = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        if p.link != "" {
+            v.text("text", fit(mut v, "$name waits until you sign in to Tailscale.", w - 262.0, f, .Middle), font(mut v, 13.0, ui.FACE_MEDIUM, 0.92))
+            v.space()
+            v.button_box("sign", "Open login.tailscale.com", .Fixed(212.0), .Fixed(26.0), control(mut v, true), .OpenLink(p.link.clone()))
+            return
+        }
+        v.text("text", fit(mut v, "$name · ${p.problem}", w - (if p.host == "" { 116.0 } else { 190.0 }), f, .Middle), font(mut v, 13.0, ui.FACE_MEDIUM, 0.92))
+        v.space()
+        v.button_box("retry", "Try again", .Fixed(76.0), .Fixed(26.0), control(mut v, true), .Retry(i))
+        if p.host != "" { v.button_box("forget", "Remove", .Fixed(66.0), .Fixed(26.0), control(mut v, false), .Forget(i)) }
+    }
+}
+
+/// The field for another machine.
+priv fn typing_line(a: App, mut v: ui.View<Msg>, w: f32) {
+    line_box(mut v, "typing", w) { mut v =>
+        let look = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ink(BONE, if a.typed == "" { 0.64 } else { 1.0 })), bg: .Some(ink(BG, 1.0)), radius: 6.0, pad: ui.Insets.xy(9.0, 4.0), caret_ink: .Some(ink(0xff988a, 1.0)) })
+        v.key(ui.KeyIn.Enter, ui.Mods {}, .AddPlace)
+        v.field("typed", "host or host:folder, as ssh knows it, or a folder of this computer", a.typed, ui.FieldSpec { w: .Fixed(w - 158.0), h: .Fixed(27.0), style: look }) { move text => .Type(move text) }
+        v.space()
+        v.button_box("ok", "Add", .Fixed(52.0), .Fixed(26.0), control(mut v, place_named(a.typed).is_some()), .AddPlace)
+        v.button_box("cancel", "Cancel", .Fixed(60.0), .Fixed(26.0), control(mut v, false), .Typing(false))
+    }
+}
+
+priv fn line_box(mut v: ui.View<Msg>, key: str, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col("$key-room", ui.Box { w: .Fixed(w), h: .Fixed(LINE_H) }) { mut v =>
+        v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(LINE_H - 6.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ink(0x241a1c, 1.0)) }) }) { mut v => body(mut v) }
     }
 }
 
@@ -141,19 +207,18 @@ priv fn search(a: App, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-/// The name of the root when Leech reads the whole machine.
-priv fn machine(a: App) -> str {
-    if a.disk.is_remote() { a.disk.host.clone() } else if std.os.target_os() == 1 { "This Mac" } else { "This computer" }
+/// The root as the path above the map names it, with the machine that it is on.
+priv fn root_name(d: Disk) -> str {
+    if d.parts.len() != 1 { return d.name(0) }
+    let p: view Source = d.parts[0]
+    if p.whole && std.os.target_os() != 2 { machine_name(p.host) } else { p.on_host(if p.place == "~" { "~" } else { d.name(0) }) }
 }
 
-/// The root folder as the breadcrumbs name it, with the machine that it is on.
-priv fn root_name(a: App) -> str {
-    if a.whole && std.os.target_os() != 2 { return machine(a) }
-    a.on_host(if a.place == "~" { "~" } else { a.disk.name(0) })
-}
+/// The other machine in front of the text of a row, when there are several.
+fn App.prefix(a: App, host: str) -> str { if a.disk.parts.len() < 2 || host == "" { "" } else { "$host  ·  " } }
 
 /// A path as `ssh` names it, when it is on another machine.
-priv fn App.on_host(a: App, path: str) -> str { if a.disk.is_remote() { "${a.disk.host}:$path" } else { path.clone() } }
+priv fn Source.on_host(p: Source, path: str) -> str { if p.host != "" { "${p.host}:$path" } else { path.clone() } }
 
 priv fn path_links(a: App, mut v: ui.View<Msg>, w: f32) {
     let end = a.focus
@@ -170,8 +235,8 @@ priv fn path_links(a: App, mut v: ui.View<Msg>, w: f32) {
     let visible = std.num.min(chain.len(), std.num.max(2u64, (w / 122.0).to_u64()))
     let each = (w - 12.0) / visible.to_f32() - 26.0
     let face = ui.Font.sized(size, ui.FACE_SEMIBOLD)
-    let root = root_name(a)
-    v.button_styled("root", if a.whole { root } else { fit(mut v, root, each, face, .Middle) }, link, .Go(0))
+    let root = root_name(a.disk)
+    v.button_styled("root", if a.whole() { root } else { fit(mut v, root, each, face, .Middle) }, link, .Go(0))
     let first = chain.len() - visible + 1
     for i in first..chain.len() {
         let short = fit(mut v, a.disk.name(chain[i]), each, face, .Middle)
@@ -187,7 +252,7 @@ priv fn path_links(a: App, mut v: ui.View<Msg>, w: f32) {
 priv fn map(a: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     let full = ui.Rect.new(0.0, 0.0, w, h)
     if a.cells.is_empty() && !a.reading && !(a.flow.spread > 0.0 && !a.flow.layers.is_empty()) {
-        let text = if a.matches_only { "No matches here. Reset the filters or choose a parent folder." } else if a.disk.bytes(a.focus) == 0 { "No files to show" } else { "${size_text(a.disk.bytes(a.focus))} in small files" }
+        let text = if a.matches_only { "No matches here. Reset the filters or choose a parent folder." } else if a.disk.parts.is_empty() { "No machine could be read." } else if a.disk.bytes(a.focus) == 0 { "No files to show" } else { "${size_text(a.disk.bytes(a.focus))} in small files" }
         let f = ui.Font.sized(15.0, ui.FACE_MEDIUM)
         let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new((w - v.measure_text(text, f)) * 0.5, h * 0.5, w, 24.0), color: ink(BONE, 0.76), font: f })
         return
@@ -326,9 +391,9 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
         let left = "Red is what your tools can build or download again."
         if a.disk.denied > 0 && !a.reading {
             let count = count_text(a.disk.denied)
-            left = if std.os.target_os() == 2 { "Windows could not read all entries in $count folders." } else if a.disk.linux || a.disk.is_remote() { "Could not read all entries in $count folders." } else { "macOS kept $count folders private. Full Disk Access shows them." }
+            left = if std.os.target_os() == 2 { "Windows could not read all entries in $count folders." } else if !a.disk.parts.any(|p: Source| -> bool { !p.linux }) { "Could not read all entries in $count folders." } else { "macOS kept $count folders private. Full Disk Access shows them." }
         }
-        let right = if a.reading { "" } else { "${count_text(a.disk.files)} files in ${fixed(a.took.to_f64(), 1)} s" }
+        let right = if a.reading || a.disk.parts.is_empty() { "" } else { "${count_text(a.disk.files)} files ${if a.disk.parts.len() > 1 { "on ${a.disk.parts.len()} machines" } else { "in ${fixed(a.took.to_f64(), 1)} s" }}" }
         // Describe the same target that a click opens.
         if a.filters.shelf == .Worktrees { left = "Worktree sizes include source files. Review each one." }
         else if a.filters.shelf == .Threads { left = if a.listed() { "Sizes are those of the folders that a thread and its subagents work in." } else { "Area shows the folders that threads work in" } }
@@ -353,9 +418,10 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-priv fn path_text(a: App, node: u32) -> str {
+fn path_text(a: App, node: u32) -> str {
+    let .Some(p) = a.disk.part_of(node) else { return a.disk.name(node) }
     let below = a.disk.below(node)
-    a.on_host(if a.place == "/" { below } else { "${a.place}$below" })
+    p.on_host(if p.place == "/" && below != "" { below } else { "${p.place}$below" })
 }
 
 priv fn panel(a: App, mut v: ui.View<Msg>) {
@@ -432,8 +498,8 @@ priv fn tree_panel(a: App, mut v: ui.View<Msg>, w: f32) {
             v.text("own", "Its files can be nowhere else.", line)
             return
         }
-        if a.disk.is_remote() {
-            for (key, text) in [("there", "Run `leech worktrees` to check it, on"), ("host", a.disk.host.clone())] { v.text(key, fit(mut v, text, w, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), line) }
+        if a.disk.is_remote(it.node) {
+            for (key, text) in [("there", "Run `leech worktrees` to check it, on"), ("host", a.host_of(it.node))] { v.text(key, fit(mut v, text, w, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), line) }
             return
         }
         if a.waits(it.node) { v.text("checking", "Checking worktree…", line); return }
@@ -492,9 +558,9 @@ priv fn categories(a: App, d: Disk, mut v: ui.View<Msg>, inner: f32) {
 /// The disk as one glass tube: what stays, what can go, and what is free.
 priv fn tube(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
     let used = d.bytes(0).to_f64()
-    let all = if a.whole && a.space.total > 0 { a.space.total.to_f64() } else { std.num.max(used, 1.0) }
+    let all = if a.whole() && a.space.total > 0 { a.space.total.to_f64() } else { std.num.max(used, 1.0) }
     let bad = std.num.min(a.shown, used)
-    let taken = if a.whole && a.space.total > 0 && !a.reading { all - a.space.free.to_f64() } else { used }
+    let taken = if a.whole() && a.space.total > 0 && !a.reading { all - a.space.free.to_f64() } else { used }
     let keep = (w.to_f64() * std.num.clamp((taken - bad) / all, 0.0, 1.0)).to_f32()
     let red = (w.to_f64() * bad / all).to_f32()
     v.stack("tube", ui.Box { w: .Fixed(w), h: .Fixed(12.0), style: v.style(ui.Style { radius: 6.0, clip_children: true, bg: .Some(ink(SOLID, 1.0)), border_w: 1.0, border: .Some(ink(0x382c2e, 1.0)) }) }) { mut v =>
@@ -502,8 +568,7 @@ priv fn tube(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
         if red > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(keep, 0.0, red, 12.0), fill: ink(0xf0223c, 1.0) }) }
     }
     v.spacer("t0", .Fill, .Fixed(7.0))
-    if d.lost != "" { v.text("space", fit(mut v, "Not complete · ${d.lost}", w, ui.Font.sized(12.5, ui.FACE_REGULAR), .Middle), font(mut v, 12.5, ui.FACE_MEDIUM, 0.95)); return }
-    let text = if a.whole && a.space.total > 0 { "${size_text(a.space.free)} free of ${size_text(a.space.total)}" } else { "${size_text(d.bytes(0))} in ${d.name(0)}" }
+    let text = if a.whole() && a.space.total > 0 { "${size_text(a.space.free)} free of ${size_text(a.space.total)}" } else if d.parts.is_empty() { "Nothing was read" } else if d.parts.len() > 1 { "${size_text(d.bytes(0))} on ${d.parts.len()} machines" } else { "${size_text(d.bytes(0))} in ${d.name(0)}" }
     v.text("space", fit(mut v, text, w, ui.Font.sized(12.5, ui.FACE_REGULAR), .Middle), font(mut v, 12.5, ui.FACE_REGULAR, 0.62))
 }
 
@@ -590,11 +655,11 @@ priv fn vague(name: str) -> bool {
 pub fn title(d: Disk, it: Item) -> str {
     if (!it.kind.in_project() && d.name(it.node) != "Pods") || vague(d.name(it.node)) {
         let at = it.node
-        while vague(d.name(at)) && d.parent(at) != 0 { at = d.parent(at) }
+        while vague(d.name(at)) && !d.is_top(d.parent(at)) { at = d.parent(at) }
         return d.name(at)
     }
     let p = d.parent(it.node)
-    if p == 0 { d.name(0) } else if d.parent(p) == 0 { d.name(p) } else { "${d.name(d.parent(p))}/${d.name(p)}" }
+    if d.is_top(p) || d.is_top(d.parent(p)) { d.name(p) } else { "${d.name(d.parent(p))}/${d.name(p)}" }
 }
 
 priv fn bulk_review(a: App, mut v: ui.View<Msg>, w: f32) {
@@ -638,7 +703,7 @@ priv fn selection(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
         if a.filters.shelf == .Cleanup && a.note == "" && !a.results.is_empty() {
             v.row("selection", ui.Box { w: .Fixed(w), h: .Fixed(28.0), align: .Center, gap: 6.0 }) { mut v =>
                 if a.bulk.nodes.is_empty() {
-                    v.text("help", if std.os.target_os() == 2 { "Select a folder to review in File Explorer" } else if d.is_remote() { "Read only · select a folder to inspect it" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
+                    v.text("help", if std.os.target_os() == 2 { "Select a folder to review in File Explorer" } else if d.all_remote() { "Read only · select a folder to inspect it" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
                 } else {
                     v.text("total", "${a.bulk.nodes.len()} selected · ${size_text(a.bulk_size())}", font(mut v, 12.0, ui.FACE_SEMIBOLD, 1.0))
                     v.space()
@@ -672,7 +737,7 @@ priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
                 let o: view Owner = d.threads[ix].owner
                 let safe = a.safe_bytes(ix.to_u32())
                 let last = if safe > 0 { "${size_text(safe)} safe" } else { age_text(days_since(d.uses[ix].touched, d.now)) }
-                v.row_ix(ix, ui.Box { w: .Fixed(w), h: .Fixed(35.0) }) { mut v => entry(mut v, "thread$ix", w, o.title, "${o.about()}  ·  $last", d.uses[ix].bytes, .Choose(ix.to_u32())) }
+                v.row_ix(ix, ui.Box { w: .Fixed(w), h: .Fixed(35.0) }) { mut v => entry(mut v, "thread$ix", w, o.title, "${a.prefix(a.host_of_thread(ix.to_u32()))}${o.about()}  ·  $last", d.uses[ix].bytes, .Choose(ix.to_u32())) }
                 continue
             }
             let it = d.items[ix]
@@ -682,7 +747,7 @@ priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
                 if can { check_box(a, mut v, it.node) }
                 let known: Option<Verdict> = if a.reviews.get_view(it.node) is .Some(checked) { .Some(checked.verdict.clone()) } else { .None }
                 let status = if known is .Some(verdict) && verdict.level != .Safe { verdict.text() } else { "${if known.is_some() { Level.Safe.title() } else { d.label(it) }}  ·  ${age_text(it.age_days(d.now))}" }
-                entry(mut v, "entry$ix", room, a.name_of(it), status, d.size_of(it), if can && !a.bulk.nodes.is_empty() { .ToggleFolder(it.node) } else { .Pick(it.node) })
+                entry(mut v, "entry$ix", room, a.name_of(it), "${a.prefix(a.host_of(it.node))}$status", d.size_of(it), if can && !a.bulk.nodes.is_empty() { .ToggleFolder(it.node) } else { .Pick(it.node) })
             }
         }
     }
@@ -690,13 +755,16 @@ priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
 
 priv fn check_box(a: App, mut v: ui.View<Msg>, node: u32) {
     let checked = a.bulk.nodes.contains(node)
-    let box = v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(ink(if checked { FRESH } else { 0x726065 }, 1.0)), bg: .Some(ink(if checked { FRESH } else { SOLID }, 1.0)), hover_bg: .Some(ink(if checked { 0xf02a43 } else { 0x523037 }, 1.0)), color: .Some(ink(BONE, 1.0)), font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), text_trim: .Cap, pad: ui.Insets.zero() })
-    v.button_box("select", if checked { "✓" } else { "" }, .Fixed(20.0), .Fixed(20.0), box, .ToggleFolder(node))
+    v.button_box("select", if checked { "✓" } else { "" }, .Fixed(20.0), .Fixed(20.0), tick_box(mut v, checked, 13.0), .ToggleFolder(node))
+}
+
+priv fn tick_box(mut v: ui.View<Msg>, on: bool, size: f32) -> ui.StyleId {
+    v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(ink(if on { FRESH } else { 0x726065 }, 1.0)), bg: .Some(ink(if on { FRESH } else { SOLID }, 1.0)), hover_bg: .Some(ink(if on { 0xf02a43 } else { 0x523037 }, 1.0)), color: .Some(ink(BONE, 1.0)), font: ui.Font.aligned(size, ui.FACE_SEMIBOLD, .Center), text_trim: .Cap, pad: ui.Insets.zero() })
 }
 
 /// Opens a thread in T3 Code. Nothing without a link.
 priv fn open_thread(mut v: ui.View<Msg>, link: str, w: ui.Sizing, h: f32, style: ui.StyleId) {
-    if link != "" { v.button_box("open", "Open in T3 Code", w, .Fixed(h), style, .OpenThread(link.clone())) }
+    if link != "" { v.button_box("open", "Open in T3 Code", w, .Fixed(h), style, .OpenLink(link.clone())) }
 }
 
 /// A row of the small list: a name with something about it, and a size.
@@ -755,8 +823,8 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
         } else { v.text("back", "Leech cannot tell if you need it", font(mut v, 12.5, ui.FACE_REGULAR, 0.72)) }
         v.spacer("gap", .Fill, .Fixed(if a.h < 695.0 { 6.0 } else { 12.0 }))
         if a.note != "" { v.text("note", a.note, font(mut v, 12.0, ui.FACE_MEDIUM, 0.9)); v.spacer("ng", .Fill, .Fixed(8.0)) }
-        if link != "" && item is .Some(it) && it.kind == .Tree && d.is_remote() { open_thread(mut v, link, .Fixed(w - 34.0), 34.0, plain); return }
-        if d.is_remote() { v.text("there", fit(mut v, "Run `leech report` on ${d.host} to clean up.", w - 36.0, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), font(mut v, 12.5, ui.FACE_MEDIUM, 0.9)); return }
+        if link != "" && item is .Some(it) && it.kind == .Tree && d.is_remote(node) { open_thread(mut v, link, .Fixed(w - 34.0), 34.0, plain); return }
+        if d.is_remote(node) { v.text("there", fit(mut v, "Run `leech report` on ${a.host_of(node)} to clean up.", w - 36.0, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), font(mut v, 12.5, ui.FACE_MEDIUM, 0.9)); return }
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
             let can_trash = d.can_trash(node)
             if can_trash {
@@ -882,7 +950,7 @@ priv fn cutaway(a: App, mut v: ui.View<Msg>, full: ui.Rect) {
         let m = a.plane(i)
         let layer: view Layer = a.flow.layers[i]
         let y = m.at.y + m.at.h * 0.5 - 30.0
-        let name = if layer.root == 0 && a.whole { machine(a) } else { a.disk.name(layer.root) }
+        let name = if layer.root == 0 { root_name(a.disk) } else { a.disk.name(layer.root) }
         flow_text(mut v, "LEVEL 0${i + 1}", 4.0, y, name_width, 10.5, 0xff7782)
         flow_text(mut v, name, 4.0, y + 18.0, name_width, 14.0, BONE)
         flow_text(mut v, size_text(if a.matches_only { a.disk.bloat(layer.root) } else { a.disk.bytes(layer.root) }), 4.0, y + 39.0, name_width, 12.0, 0xcaa7ac)
