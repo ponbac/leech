@@ -9,7 +9,7 @@ Package {
     toolchain: "0.0.22"
     deps: [
         // The UI library of Blood 0.0.22, and shaders of our own on Linux. See the README of that branch.
-        Dep { name: "ui", source: .Git { url: "https://github.com/ponbac/leech.git", rev: "afd168114c701bce75576a56ecaf302e6bc10ee4", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-        Dep { name: "ui.tokens", source: .Git { url: "https://github.com/ponbac/leech.git", rev: "afd168114c701bce75576a56ecaf302e6bc10ee4", path: "pkg/ui/tokens" } }
+        Dep { name: "ui", source: .Git { url: "https://github.com/ponbac/leech.git", rev: "a7e3adaf0668498e771ae7147c86e3bf439da451", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Git { url: "https://github.com/ponbac/leech.git", rev: "a7e3adaf0668498e771ae7147c86e3bf439da451", path: "pkg/ui/tokens" } }
     ]
 }
