@@ -86,6 +86,8 @@ struct Moves {
     failed: u64 = 0
     /// Why the first of those failed, after the name of another machine.
     problem: str = ""
+    /// Whether a connection ended before all answers were here. Then more can be in the Trash.
+    unsure: bool = false
 }
 
 fn Moves.left(m: Moves) -> u64 { m.waiting.len() + m.sent.len() }
@@ -162,14 +164,17 @@ fn App.did(mut a: App, i: u64, move d: Did) {
 
 /// The machine at `i` is done with its task, or `problem` ended it. Then nothing waits for the rest of
 /// the answers.
-fn App.worked(mut a: App, i: u64, problem: str) {
+fn App.worked(mut a: App, i: u64, problem: str, asked: bool) {
     let was = a.places[i].works
     a.places[i].works = .Idle
     a.places[i].link = ""
     if a.span_of(i) is .Some(part) {
         let sent = a.moves.sent.len()
         a.moves.sent.retain(|n: u32| -> bool { !inside(part, n) })
-        if a.moves.sent.len() < sent { a.moves.fail(sent - a.moves.sent.len(), a.places[i].host, problem) }
+        if a.moves.sent.len() < sent {
+            a.moves.fail(sent - a.moves.sent.len(), a.places[i].host, problem)
+            if asked { a.moves.unsure = true }
+        }
         if was == .Checks && problem != "" {
             a.checking.retain(|n: u32| -> bool { !inside(part, n) })
             a.unchecked.retain(|k: Ask| -> bool { !inside(part, k.node) })
@@ -202,7 +207,8 @@ priv fn App.moved(mut a: App) {
     }
     a.note = if m.failed > 0 {
         let count = if m.failed + m.gone.len() == 1 { "" } else if m.gone.is_empty() { "${count_text(m.failed)} failed: " } else { "${size_text(bytes)} moved · ${count_text(m.failed)} failed: " }
-        "$count${m.problem}"
+        let rescan = if !m.unsure { "" } else if m.problem.ends_with(".") { " Rescan to see what was moved." } else { ". Rescan to see what was moved." }
+        "$count${m.problem}$rescan"
     } else if hosts.len() > 1 { "${size_text(bytes)} is in the Trash of ${hosts.len()} machines. Empty each to free the space." }
     else { "${size_text(bytes)} is in the Trash${if hosts[0] == "" { "" } else { " of ${hosts[0]}" }}. Empty it to free the space." }
     if !m.gone.is_empty() { a.after_trash(bytes) }

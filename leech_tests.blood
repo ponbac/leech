@@ -182,7 +182,7 @@ priv fn App.tells(mut a: App, i: u64, move what: Heard) { a.hear(News { slot: a.
 /// One answer for each folder of its task, and then the end.
 priv fn App.answers(mut a: App, i: u64, all: Vec<Did>) {
     for d in all { a.tells(i, .Did(d.clone())) }
-    a.tells(i, .Worked(""))
+    a.tells(i, .Worked { problem: "", asked: false })
 }
 
 priv fn with_item(kind: Kind) -> App {
@@ -639,7 +639,7 @@ test "compact checkboxes, review and confirmation queue each folder once and rep
     a.tells(0, .Did(.Trashed { node: 6, problem: "" }))
     assert a.busy && a.moves.left() == 1
     a.tells(0, .Did(.Trashed { node: 5, problem: "unavailable" }))
-    a.tells(0, .Worked(""))
+    a.tells(0, .Worked { problem: "", asked: false })
     assert !a.busy && a.note == "25 MB moved · 1 failed: unavailable" && a.bulk.nodes.is_empty()
     assert a.drained == 25_000_000 && a.disk.bytes(5) == 20_000_000 && a.results.len() == 4
 }
@@ -1439,7 +1439,7 @@ test "all worktrees in the list are checked in turns" {
     assert a.checking.is_empty() && a.jobs.len() == 1
     a.act(.Rescan)
     assert !a.reading
-    a.tells(0, .Worked(""))
+    a.tells(0, .Worked { problem: "", asked: false })
     assert a.checking.len() == 40 - TOGETHER && a.unchecked.is_empty() && a.results == rows
     a.unchecked.push(Ask { node: 1, path: "/x/one" })
     let old = a.turns[0]
@@ -2046,14 +2046,24 @@ test "a connection that ends leaves nothing waiting" {
     a.act(.MoveBulk)
     a.answers(0, [.Trashed { node: 2, problem: "" }])
     a.tells(1, .SignIn("https://login.tailscale.com/a/1"))
-    a.tells(1, .Worked("No route to host"))
+    a.tells(1, .Worked { problem: "No route to host", asked: false })
     assert !a.busy && a.moves.left() == 0 && a.note == "20 MB moved · 1 failed: far: No route to host" && a.calls().is_empty()
     assert a.disk.bytes(6) == 50_000_000 && a.disk.bytes(3) == 0
+    // What can be in the Trash without an answer needs a new scan, whatever went wrong first.
+    for (asked, want) in [(true, "3 failed: no room. Rescan to see what was moved."), (false, "3 failed: no room")] {
+        a.move_all([6, 7, 2])
+        a.answers(0, [.Trashed { node: 1, problem: "no room" }])
+        a.tells(1, .Worked { problem: "Closed.", asked })
+        assert !a.busy && a.note == want
+    }
+    a.move_all([6])
+    a.tells(1, .Worked { problem: "Closed.", asked: true })
+    assert a.note == "far: Closed. Rescan to see what was moved."
     // A check has a line above the map instead, and the other machine goes on.
     a.act(.Show(.Worktrees))
     a.act(.CheckAll)
     a.unchecked.push(Ask { node: 7, path: "/x/old" })
-    a.tells(1, .Worked("No route to host"))
+    a.tells(1, .Worked { problem: "No route to host", asked: false })
     assert a.checking == [2] && a.unchecked.is_empty() && a.calls() == [1] && a.places[1].state == .Ready
     let _ = a.advance(0.01)
     let _ = a.seen()
@@ -2065,7 +2075,7 @@ test "a connection that ends leaves nothing waiting" {
         a.places[1].problem = "gone"
         a.act(.CheckAll)
         assert a.calls().is_empty() && a.checking.len() == 2
-        a.tells(1, .Worked("gone"))
+        a.tells(1, .Worked { problem: "gone", asked: false })
     }
     a.act(.Tick(1))
     assert a.calls().is_empty() && a.disk.parts.len() == 1
@@ -2085,7 +2095,7 @@ test "a move waits for the checks of its machine, and an old check answers for n
     a.act(.StopChecks)
     assert a.jobs.len() == 2 && a.job(1) == "/${old + 1}: move 2 /x/cache" && a.checking.is_empty()
     a.hear(News { slot: 0, turn: old, what: .Did(.Checked { node: 1, review: Review {} }) })
-    a.hear(News { slot: 0, turn: old, what: .Worked("") })
+    a.hear(News { slot: 0, turn: old, what: .Worked { problem: "", asked: false } })
     assert a.busy && a.moves.left() == 2 && a.reviews.len() == 1
     a.answers(1, [.Trashed { node: 1, problem: "" }])
     a.answers(0, [.Trashed { node: 2, problem: "" }])
@@ -2094,7 +2104,7 @@ test "a move waits for the checks of its machine, and an old check answers for n
     a.act(.CheckAll)
     a.unchecked.push(Ask { node: 7, path: "/x/old" })
     a.tells(1, .Did(.Checked { node: 2, review: Review {} }))
-    a.tells(1, .Worked("gone"))
+    a.tells(1, .Worked { problem: "gone", asked: false })
     assert a.checking == [2] && a.unchecked.is_empty() && a.calls() == [1]
     a.act(.Dismiss(1))
     a.unchecked.push(Ask { node: 7, path: "/x/old" })
@@ -2111,7 +2121,7 @@ test "a move waits for the checks of its machine, and an old check answers for n
     a.jobs.clear()
     a.act(.StopChecks)
     a.act(.CheckAll)
-    a.hear(News { slot: 1, turn: old, what: .Worked("late") })
+    a.hear(News { slot: 1, turn: old, what: .Worked { problem: "late", asked: false } })
     assert a.checking.len() == 2 && a.jobs.len() == 2 && a.calls().is_empty()
 }
 

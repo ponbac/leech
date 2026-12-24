@@ -272,9 +272,7 @@ fn Line.read_next(l: Line) needs { std.tasks.Tasks, std.os.Libc, Folder, Volume,
     if !r.wanted(l) { return }
     let asked = false
     let problem = if r.host != "" { r.follow(l, mut asked) } else if r.task.is_some() { r.work(l) } else { r.read(l) }
-    let .Some(t) = r.task else { r.tell(l, .End(problem)); return }
-    if asked && t.trash && problem != "" { problem.push(if problem.ends_with(".") { " " } else { ". " }); problem.push("Rescan to see what was moved.") }
-    r.tell(l, .Worked(problem))
+    r.tell(l, if r.task.is_some() { .Worked { problem, asked } } else { .End(problem) })
 }
 
 /// Does its task on this machine.

@@ -34,8 +34,9 @@ struct Choice {
 /// What a reader has to say about a place. News of an older turn is about something that nobody wants
 /// any more.
 struct News { slot: u64, turn: u32, what: Heard }
-/// A scan ends with `End`, and a task with `Worked`. Both say what went wrong, or nothing.
-enum Heard { SignIn(str), Machine(Machine), Batch(Batch), End(str), Did(Did), Worked(str) }
+/// A scan ends with `End`, and a task with `Worked`. Both say what went wrong, or nothing. `asked` is
+/// whether another machine can know what it had to do.
+enum Heard { SignIn(str), Machine(Machine), Batch(Batch), End(str), Did(Did), Worked { problem: str, asked: bool } }
 
 /// The place that a user means with `[user@]host[:folder]` or with a folder of this machine.
 fn place_named(text: str) -> Option<(str, str)> {
@@ -137,7 +138,7 @@ fn App.hear(mut a: App, move n: News) {
         .Batch(b) => { if shown { a.disk.merge(move b); a.grew(true) } else { a.places[i].disk.merge(move b) } }
         .SignIn(link) => { a.places[i].link = move link }
         .Did(d) => a.did(i, move d)
-        .Worked(problem) => a.worked(i, problem)
+        .Worked { problem, asked } => a.worked(i, problem, asked)
         .End(problem) => {
             a.places[i].took = a.clock - a.places[i].began
             if problem != "" {
