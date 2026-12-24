@@ -29,6 +29,7 @@ if [ "$flavor" = desktop ]; then
     version=v29.0.1.1
     sum=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
     [ "$(uname -m)" = x86_64 ] || { echo "linux.sh: the window is only built for x86_64. Use --headless." >&2; exit 1; }
+    printf '#ifndef __has_embed\n#error\n#endif\n' | clang -std=c23 -E -o /dev/null - 2>/dev/null || { echo "linux.sh: the window needs Clang 19 or newer" >&2; exit 1; }
     if [ "$(cat "$prefix/wgpu" 2>/dev/null)" != "$version" ]; then
         zip=$prefix/wgpu.zip
         curl -fsSL --retry 3 -o "$zip" "https://github.com/gfx-rs/wgpu-native/releases/download/$version/wgpu-linux-x86_64-release.zip"
@@ -57,7 +58,7 @@ else
 #!/bin/sh
 ui=
 for a in "$@"; do case $a in */linux/*.c) ui="-U__ELF__ -U__has_include -Wno-builtin-macro-redefined" ;; esac; done
-exec "CLANG" -Qunused-arguments $ui "$@"
+exec "CLANG" -Qunused-arguments -DLEECH_HEADLESS $ui "$@"
 WRAP
 fi
 sed -i "s|CLANG|$(command -v clang)|" "$prefix/bin/clang"

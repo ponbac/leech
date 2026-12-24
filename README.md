@@ -23,7 +23,7 @@ Use Windows 10 or 11 on x64 with AVX2. Extract the Windows zip from [Releases](h
 .\Leech.exe "D:\Projects"
 ```
 
-The Windows preview includes the live flat map, search, filters, worktree inspection and **Show in File Explorer**. It skips reparse points and offline placeholders. The sizes are logical file lengths, so sparse files and hard links can inflate totals. Review files in Explorer. Leech does not delete files on Windows. The 3D view and in-app Trash actions below are Mac features.
+The Windows preview includes the live flat map, search, filters, worktree inspection and **Show in File Explorer**. It skips reparse points and offline placeholders. The sizes are logical file lengths, so sparse files and hard links can inflate totals. Review files in Explorer. Leech does not delete files on Windows. The 3D view and in-app Trash actions below need macOS or Linux.
 
 ## Linux
 
@@ -33,7 +33,7 @@ The Windows preview includes the live flat map, search, filters, worktree inspec
 leech ~/dev
 ```
 
-The window needs Wayland or X11 and a Vulkan driver. A scan enters the local disks and btrfs subvolumes that are mounted below the folder. It skips network shares, snapshots, the kernel's own folders and the layers of running containers, and it never follows links. Sizes are allocated blocks, so a total can exceed the disk on btrfs: compressed files count at their full size and every copy of a shared file counts. **Move to Trash** uses `gio trash`. Folders that belong to the package manager, such as `/usr` and `/var`, are never offered for cleanup as project output. The 3D view below is a Mac feature.
+The window needs Wayland or X11 and a Vulkan driver. A scan enters the local disks and btrfs subvolumes that are mounted below the folder. It skips network shares, snapshots, the kernel's own folders and the layers of running containers, and it never follows links. Sizes are allocated blocks, so a total can exceed the disk on btrfs: compressed files count at their full size and every copy of a shared file counts. **Move to Trash** uses `gio trash`. Folders that belong to the package manager, such as `/usr` and `/var`, are never offered for cleanup as project output.
 
 ## Explore your disk
 
@@ -79,7 +79,7 @@ blood build leech.main --release -o leech
 
 ## Build for Linux
 
-Install [Blood](https://blood-lang.org), Clang and LLD. `tools/linux.sh` finds the pinned Blood version and downloads the graphics library that the window needs. The result is one file.
+Install [Blood](https://blood-lang.org), Clang 19 or newer and LLD. `tools/linux.sh` finds the pinned Blood version and downloads the graphics library that the window needs. The result is one file.
 
 ```sh
 tools/linux.sh build -- --release
@@ -91,7 +91,9 @@ The window also needs the headers of the desktop libraries:
 - Arch: `wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 dbus vulkan-icd-loader`
 - Ubuntu 26.04: `libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libvulkan-dev`
 
-A server needs none of them. `tools/linux.sh build --headless -- --release` leaves the window out, for `./leech PATH --time`.
+The window looks the same as on a Mac. The shaders come in two languages, Metal in `liquid.blood` and WGSL in `wgsl.blood`, and the [fonts](linux/fonts/README.md) are close relatives of Apple's.
+
+A server needs none of this. `tools/linux.sh build --headless -- --release` leaves the window out, for `./leech PATH --time`.
 
 ## Development
 
