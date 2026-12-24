@@ -148,16 +148,17 @@ priv fn item_row(a: App, mut v: ui.View<Msg>, c: Columns, w: f32, ix: u64) {
     let it = d.items[ix]
     let can = d.can_trash(it.node)
     let link = if it.kind == .Tree { a.link_of(it.node) } else { "" }
+    let name = a.name_of(it)
     list_row(mut v, "item$ix", w, a.picked == Option.Some(it.node), if can && !a.bulk.nodes.is_empty() { .ToggleFolder(it.node) } else { .Pick(it.node) }) { mut v =>
         if can { check_box(a, mut v, it.node) }
         let room = c.name - (if can { 20.0 + COLUMN_GAP } else { 0.0 }) - (if link != "" { 28.0 + COLUMN_GAP } else { 0.0 })
-        names(mut v, room, a.name_of(it), path_text(a, it.node), .Front)
+        names(mut v, room, name, path_text(a, it.node), .Front)
         if link != "" { thread_button(mut v, link) }
         if c.thread > 0.0 {
             let who = d.workers_of(it.node)
             let text = if who.is_empty() { "–" } else {
                 let o: view Owner = d.threads[who[0]].owner
-                if o.title == a.name_of(it) { o.about() } else { o.title.clone() }
+                if o.title == name { o.about() } else { o.title.clone() }
             }
             cell(mut v, "thread", c.thread, text, if who.is_empty() { 0.5 } else { 0.86 }, false)
         }

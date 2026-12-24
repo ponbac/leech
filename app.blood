@@ -211,7 +211,7 @@ pub fn App.take(mut a: App, move done: Done) {
                 a.count_safe()
             }
             // Not after each one, so that the rows do not move all the time.
-            if a.order == .Safe && a.checking.is_empty() { a.sort_results() }
+            if a.order == .Safe && a.checking.is_empty() && a.unchecked.is_empty() { a.sort_results() }
             a.check_next()
         }
         .Trashed { node, problem } => {
@@ -311,6 +311,8 @@ fn App.check_next(mut a: App) {
 fn App.collect_results(mut a: App) {
     a.results.clear()
     a.page = 0
+    // The scrollbar can go away while the user holds it.
+    a.grabbed = false
     a.count_safe()
     if a.lists_threads() {
         for i in 0..a.disk.uses.len() { if a.disk.uses[i].shown { a.results.push(i.to_u32()) } }
@@ -321,6 +323,8 @@ fn App.collect_results(mut a: App) {
 }
 
 fn App.sort_results(mut a: App) {
+    // Cleanup has no such column.
+    if a.order == .Safe && a.filters.shelf == .Cleanup { a.order = .Size }
     let rows: Vec<(u64, u32)> = []
     for i in a.results {
         let ix = i.to_u64()
@@ -359,6 +363,7 @@ fn App.go(mut a: App, node: u32) {
     while up != old && up != 0 { up = a.disk.parent(up) }
     let inward = up == old
     a.focus = node
+    a.scroll = 0.0
     if !a.reading { a.refilter() }
     a.lay_out(true)
     for c in mut a.cells { c.at = c.rect; c.now = c.rest; c.seen = 1.0; c.level = c.goal; c.stir = 0.5; c.splash(0.0, if inward { 46.0 } else { -46.0 }) }
@@ -415,7 +420,7 @@ pub fn App.act(mut a: App, msg: Msg) {
     match msg {
         .ToggleFolder(node) => {
             // The list stays next to the card of a folder.
-            if a.listed() { a.picked = .None }
+            if a.listed() && !a.busy { a.picked = .None }
             a.toggle_folder(node)
         }
         .ClearBulk => { a.bulk = Bulk {} }
@@ -473,8 +478,6 @@ pub fn App.act(mut a: App, msg: Msg) {
             if a.busy || a.filters.shelf == shelf && a.filters.thread.is_none() { return }
             if a.filters.thread.is_some() && shelf == .Threads { a.all_threads(); return }
             a.filters.shelf = shelf
-            // Its list has no such column.
-            if shelf == .Cleanup && a.order == .Safe { a.order = .Size }
             a.filters.thread = .None
             a.filters.categories = 0
             a.bars = [Bar {}; 16]

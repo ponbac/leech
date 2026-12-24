@@ -334,7 +334,7 @@ pub fn Disk.measure(mut d: Disk, f: Filters, scope: u32) {
             row = d.threads[w].owner.state.ix()
         } else {
             if bytes < MIN_BYTES[f.size] || it.age_days(d.now) < AGES[f.age] { continue }
-            if !has_all("${d.below(it.node)} ${it.kind.label()} ${d.made_title(it.node, .None)}", terms) { continue }
+            if !has_all("${d.below(it.node)} ${it.kind.label()} ${d.made_title(d.place_of(it), .None)}", terms) { continue }
             d.sums[row].count += 1
         }
         d.sums[row].bytes += bytes
@@ -395,21 +395,35 @@ priv fn Thread.agent_at(t: Thread, folder: str) -> u32 {
 /// A thread and the number of a subagent in it, or NONE for the thread itself.
 @derive(Copy, Eq) struct Maker { thread: u64, agent: u32 }
 
-/// Who the folder at `node` was made for. When several threads use it, that is `only` or else the
-/// most active one. Nothing for a folder that merely lies in the one of a thread, because that has
-/// a name of its own.
-fn Disk.maker(d: Disk, node: u32, only: Option<u32>) -> Option<Maker> {
-    let .Some(all) = d.workers.get_view(node) else { return .None }
-    let thread = if only is .Some(t) { t.to_u64() } else { all[0] }
-    if d.made_for.get_view((node, thread)) is .Some(agent) { .Some(Maker { thread, agent: agent.to_owned() }) } else { .None }
+/// The thread that the place at `node` is shown for: `only`, or else the most active one that works
+/// there. The filters of the threads can hide that one.
+fn Disk.front(d: Disk, node: u32, only: Option<u32>) -> Option<u64> {
+    let all = d.workers_of(node)
+    if all.is_empty() { return .None }
+    if only is .Some(t) { return .Some(t.to_u64()) }
+    if d.shelf == .Threads && d.lead(node, .None) is .Some(w) { return .Some(w) }
+    .Some(all[0])
 }
 
-fn Disk.maker_title(d: Disk, m: Maker) -> str {
+/// Who the folder at `node` was made for. Nothing for a folder that merely lies in the one of a
+/// thread, because that has a name of its own.
+fn Disk.maker(d: Disk, node: u32, only: Option<u32>) -> Option<Maker> {
+    let .Some(front) = d.front(node, only) else { return .None }
+    // In a list of folders, the thread that made one counts even when another is more active there.
+    let able: Vec<u64> = if only.is_some() || d.shelf == .Threads { [front] } else { d.workers_of(node) }
+    for thread in able { if d.made_for.get_view((node, thread)) is .Some(agent) { return .Some(Maker { thread, agent: agent.to_owned() }) } }
+    .None
+}
+
+/// The place that an item belongs to: the folder of its project, or else its own.
+fn Disk.place_of(d: Disk, it: Item) -> u32 { if it.kind.in_project() { d.parent(it.node) } else { it.node } }
+
+/// What they call it, or nothing.
+fn Disk.made_title(d: Disk, node: u32, only: Option<u32>) -> str {
+    let .Some(m) = d.maker(node, only) else { return "" }
     let t: view Thread = d.threads[m.thread]
     if m.agent == NONE { t.owner.title.clone() } else { t.agents[m.agent.to_u64()].title.clone() }
 }
-
-priv fn Disk.made_title(d: Disk, node: u32, only: Option<u32>) -> str { if d.maker(node, only) is .Some(m) { d.maker_title(m) } else { "" } }
 
 /// What the search knows a thread by, besides its folders.
 priv fn Thread.about(t: Thread) -> str { "${t.owner.title} ${t.owner.project} ${t.owner.id}" }

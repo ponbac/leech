@@ -157,7 +157,7 @@ priv fn App.on_host(a: App, path: str) -> str { if a.disk.is_remote() { "${a.dis
 
 priv fn path_links(a: App, mut v: ui.View<Msg>, w: f32) {
     let end = a.focus
-    if a.flow.open && !a.flow.layers.is_empty() && a.flow.pinned != NONE {
+    if a.deep() && !a.flow.layers.is_empty() && a.flow.pinned != NONE {
         let last: view Layer = a.flow.layers[a.flow.layers.len() - 1]
         end = if a.disk.is_dir(last.branch) && a.disk.under(a.flow.pinned, last.branch) { last.branch } else { last.root }
     }
@@ -287,20 +287,20 @@ priv fn label(a: App, mut v: ui.View<Msg>, c: Cell, r: ui.Rect, alpha: f32) {
 
 fn App.cell_name(a: App, c: Cell) -> str {
     if a.thread_at(c.node) is .Some(t) { return a.disk.threads[t].owner.title.clone() }
-    if a.disk.maker(c.node, a.filters.thread) is .Some(m) { a.disk.maker_title(m) } else { chain_name(a.disk, c) }
+    let made = a.disk.made_title(c.node, a.filters.thread)
+    if made != "" { made } else { chain_name(a.disk, c) }
 }
 
 /// What to call an item: the thread or the subagent that its folder or project was made for, else `title`.
 fn App.name_of(a: App, it: Item) -> str {
-    let at = if it.kind.in_project() { a.disk.parent(it.node) } else { it.node }
-    if a.disk.maker(at, a.filters.thread) is .Some(m) { a.disk.maker_title(m) } else { title(a.disk, it) }
+    let made = a.disk.made_title(a.disk.place_of(it), a.filters.thread)
+    if made != "" { made } else { title(a.disk, it) }
 }
 
 /// The link to whom the folder at `node` was made for, or else to the thread that works around it.
 fn App.link_of(a: App, node: u32) -> str {
     if a.disk.maker(node, a.filters.thread) is .Some(m) { return a.disk.maker_link(m) }
-    let all = a.disk.workers_of(node)
-    if all.is_empty() { "" } else { a.disk.maker_link(Maker { thread: if a.filters.thread is .Some(t) { t.to_u64() } else { all[0] }, agent: NONE }) }
+    if a.disk.front(node, a.filters.thread) is .Some(thread) { a.disk.maker_link(Maker { thread, agent: NONE }) } else { "" }
 }
 
 /// The names of the folders a cell stands for, joined.
@@ -373,7 +373,7 @@ priv fn panel(a: App, mut v: ui.View<Msg>) {
             v.stack("drop", ui.Box { w: .Fixed(drop), h: .Fixed(drop * 1.145) }) { mut v =>
                 let share = std.num.clamp(a.shown / std.num.max(1.0, d.bytes(a.focus).to_f64()), 0.0, 1.0)
                 if !a.flow.enabled { flat_drop(mut v, 0.0, 0.0, drop, share.to_f32()); return }
-                let _ = v.paint_rect(flow_mark(ui.Rect.new(0.0, 0.0, drop, drop * 1.145), if a.flow.open { a.flow.clock } else { a.time }, share.to_f32(), 0.0, -2.0, 0.0, 0.0, 0.0))
+                let _ = v.paint_rect(flow_mark(ui.Rect.new(0.0, 0.0, drop, drop * 1.145), if a.deep() { a.flow.clock } else { a.time }, share.to_f32(), 0.0, -2.0, 0.0, 0.0, 0.0))
             }
         }
         v.spacer("s0", .Fill, .Fixed(8.0))
@@ -744,10 +744,10 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
         v.text("size", size_text(if item is .Some(it) { d.size_of(it) } else { d.bytes(node) }), font(mut v, 32.0, SERIF, 1.0))
         if item is .Some(it) {
             if !a.reading && it.kind != .Tree { v.text("age", "Last change ${age_text(it.age_days(d.now))}", font(mut v, 12.5, ui.FACE_REGULAR, 0.72)) }
-            let all = d.workers_of(node)
-            if !all.is_empty() {
-                let o: view Owner = d.threads[all[0]].owner
-                let more = if all.len() > 1 { " and ${all.len() - 1} more" } else { "" }
+            if d.front(node, a.filters.thread) is .Some(front) {
+                let o: view Owner = d.threads[front].owner
+                let others = d.workers_of(node).len() - 1
+                let more = if others > 0 { " and $others more" } else { "" }
                 let who = fit(mut v, if name == o.title { "${o.about()}$more" } else { "${o.state.title()} thread$more: ${o.title}" }, w - 36.0, ui.Font.sized(12.5, ui.FACE_REGULAR), .Middle)
                 v.text("who", who, font(mut v, 12.5, ui.FACE_REGULAR, 0.9))
             }

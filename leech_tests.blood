@@ -1100,6 +1100,48 @@ test "a folder has the title and the link of whom it was made for" {
     for c in a.cells { if c.node == 2 { assert a.cell_name(c) == "Small job" } }
 }
 
+test "another thread at work in a worktree changes neither its name nor its link" {
+    let a = thread("a", .Settled, ["/x/one"], [])
+    a.owner.title = "Big job"
+    let b = thread("b", .Open, [], [])
+    b.owner.title = "Other"
+    b.roots = ["/x/one"]
+    let c = with_threads([Thread { machine: "m", ..a.clone() }, Thread { machine: "m", ..b.clone() }])
+    c.act(.Show(.Worktrees))
+    assert c.disk.workers_of(1) == [1, 0] && c.name_at(1) == "Big job" && c.link_of(1) == "t3code://threads/m/a"
+    // On the map of the threads, the one that the filters show names a shared folder, and its card is about the same one.
+    a.folders = ["/x/two"]
+    b.folders = ["/x/two"]
+    b.roots = []
+    let c = with_threads([Thread { machine: "m", ..a.clone() }, Thread { machine: "m", ..b.clone() }])
+    c.act(.Show(.Threads))
+    c.act(.ThreeD(false))
+    for (search, title, link) in [("big", "Big job", "t3code://threads/m/a"), ("other", "Other", "t3code://threads/m/b")] {
+        c.act(.Search(search.clone()))
+        assert c.cells.len() == 1 && c.cell_name(c.cells[0]) == title && c.name_at(2) == title && c.link_of(2) == link
+    }
+}
+
+test "Cleanup finds the packages of a project by the thread it was made for" {
+    let d = Disk.new("/x", 40 * 86400)
+    let root = named(0, [("t3-1b23", 1)], 0)
+    root.threads = [thread("a", .Settled, ["/x/t3-1b23"], [])]
+    root.threads[0].owner.title = "Fix the billing"
+    d.merge(move root)
+    d.merge(named(1, [("node_modules", 2)], GIT | LINKED | PACKAGE))
+    let node = named(2, [], 0)
+    node.listed[0].loose = 30_000_000
+    d.merge(move node)
+    let a = App { place: "/x", disk: move d }
+    a.resize(1440.0, 900.0)
+    a.grew(false)
+    assert a.listing() == [2] && a.name_at(2) == "Fix the billing"
+    a.act(.Search("billing"))
+    assert a.listing() == [2]
+    a.act(.Search("shipping"))
+    assert a.listing().is_empty()
+}
+
 test "a tab that is chosen during the scan has its list at the end" {
     let a = App { place: "/x", disk: Disk.new("/x", 40 * 86400), reading: true, busy: true }
     a.resize(900.0, 640.0)
@@ -1139,7 +1181,10 @@ test "a long list scrolls within its ends, opens the row that was clicked and le
     assert a.scrolled() == 84.0 && a.in_sight() == (2, 14)
     a.act(.Scroll(-1000.0))
     assert a.scrolled() == 0.0
-    // The bar moves the list only while the button is down.
+    // The bar moves the list only while the button is down, and the user can lose it to a search.
+    a.act(.Grab(1.0))
+    a.act(.Search("nothing"))
+    a.act(.Search(""))
     a.act(.Drag(1.0))
     assert a.scrolled() == 0.0
     a.act(.Grab(1.0))
@@ -1165,6 +1210,9 @@ test "a long list scrolls within its ends, opens the row that was clicked and le
     assert a.filters.thread == Option.Some(row) && a.scrolled() == 0.0 && a.results.len() == 1
     a.act(.Up)
     assert a.lists_threads() && a.scrolled() == at
+    // Another folder starts at the top.
+    a.act(.Go(1))
+    assert a.focus == 1 && a.scrolled() == 0.0
 }
 
 test "what is safe can come first, and a view stays with its tab" {
@@ -1189,6 +1237,12 @@ test "what is safe can come first, and a view stays with its tab" {
     a.act(.Pick(5))
     a.act(.Locate)
     assert !a.listed() && a.focus == 4
+    // Nor does the order stay when the tab changes during a scan.
+    a.act(.Rescan)
+    a.act(.Show(.Cleanup))
+    a.disk = three_threads().disk
+    a.grew(false)
+    assert a.order == .Size
 }
 
 test "a folder counts for the threads in it or around it, not for one that works deeper" {
@@ -1313,13 +1367,20 @@ test "all worktrees in the list are checked in turns" {
     // What was not checked is not called unsafe.
     a.act(.Show(.Worktrees))
     assert a.trees == 4 && a.checked == 3
-    // More than one job can take, stopped after the first.
+    // More than one job can take, stopped after the second.
     for i in 0..40u32 { a.unchecked.push(Ask { node: 1, path: "/x/one", online: false }) }
     a.check_next()
     assert a.checking.len() == TOGETHER && a.unchecked.len() == 40 - TOGETHER
+    // The rows stay where they are until the last job is done.
+    a.act(.Sort(.Safe))
+    a.results.reverse()
+    let rows = a.results.clone()
+    a.take(.Checked { node: 1, review: done.clone() })
+    assert a.checking.len() == 40 - TOGETHER && a.unchecked.is_empty() && a.results == rows
+    a.unchecked.push(Ask { node: 1, path: "/x/one", online: false })
     a.act(.StopChecks)
     a.take(.Checked { node: 1, review: done.clone() })
-    assert a.checking.is_empty() && a.jobs.len() == 1
+    assert a.checking.is_empty() && a.jobs.len() == 2
     a.act(.Rescan)
     assert a.reading && a.reviews.is_empty()
 }
