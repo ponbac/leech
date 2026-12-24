@@ -661,6 +661,8 @@ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint
     uint64_t ts = mono_ns();
     if (compose_key(s, sym, mods, is_repeat, ts)) return;
     int32_t named = named_key_code(sym);
+    // The Menu key opens the same menu as Shift+F10.
+    if (sym == XKB_KEY_Menu) { named = UI_KEY_F10; ev_mods |= MOD_SHIFT; }
     // The chords the shell owns, as the Mac's menu bar owns Quit and Enter Full Screen, run here
     // and nowhere else.
     bool primary = (mods & MOD_PRIMARY) != 0;

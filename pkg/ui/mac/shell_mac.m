@@ -3077,7 +3077,22 @@ static uint64_t blood_ui_poll_impl(
                             });
                         }
                     } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
-                        bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
+                        NSView *hit_v = shell_hit_view(dst, e.locationInWindow);
+                        bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
+                        bool on_sibling = has_sibling && hosted_sibling_for_view(dst, hit_v);
+                        if (t != NSEventTypeRightMouseDragged && dst->metal_view && !on_sibling) {
+                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+                            // A press belongs to the content. Its release may land anywhere.
+                            if (t == NSEventTypeRightMouseUp || NSPointInRect(pt, dst->metal_view.bounds)) {
+                                inbox_push(dst, (HostEvent){
+                                    .kind = t == NSEventTypeRightMouseDown ? 4u : 5u,
+                                    .mods = translate_mods(e.modifierFlags) | UI_BUTTON_RIGHT,
+                                    .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+                                    .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+                                    .t_ns = ts,
+                                });
+                            }
+                        }
                         if (!over_overlay) {
                             end_shell_borrow(dst);
                             dst = NULL;

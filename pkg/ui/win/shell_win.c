@@ -1229,15 +1229,15 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             s->mouse_tracked = false;
             return 0;
 
-        // Primary button only until the host event wire carries button identity (matches macOS/X11/Wayland).
-        case WM_LBUTTONDOWN: {
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN: {
             SetCapture(hwnd);
             float es = effective_scale(s);
             double x_pt = (double)win_lparam_x(lp) / (double)es;
             double y_pt = (double)win_lparam_y(lp) / (double)es;
             (void)push_event_shell(s, (HostEvent){
                 .kind = EV_DOWN,
-                .mods = win_current_mods(),
+                .mods = win_current_mods() | (msg == WM_RBUTTONDOWN ? UI_BUTTON_RIGHT : 0u),
                 .a = clamp_fp16(x_pt),
                 .b = clamp_fp16(y_pt),
                 .t_ns = mono_ns(),
@@ -1245,14 +1245,16 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             return 0;
         }
 
-        case WM_LBUTTONUP: {
-            if (GetCapture() == hwnd) ReleaseCapture();
+        case WM_LBUTTONUP:
+        case WM_RBUTTONUP: {
+            // Keep the capture while the other button is still held.
+            if (GetCapture() == hwnd && (wp & (MK_LBUTTON | MK_RBUTTON)) == 0) ReleaseCapture();
             float es = effective_scale(s);
             double x_pt = (double)win_lparam_x(lp) / (double)es;
             double y_pt = (double)win_lparam_y(lp) / (double)es;
             (void)push_event_shell(s, (HostEvent){
                 .kind = EV_UP,
-                .mods = win_current_mods(),
+                .mods = win_current_mods() | (msg == WM_RBUTTONUP ? UI_BUTTON_RIGHT : 0u),
                 .a = clamp_fp16(x_pt),
                 .b = clamp_fp16(y_pt),
                 .t_ns = mono_ns(),
@@ -1300,6 +1302,8 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 if (self != 0uLL) (void)blood_ui_toggle_fullscreen(self);
                 return 0;
             }
+            // The Menu key means Shift+F10 everywhere in Windows.
+            if (vk == VK_APPS) { vk = VK_F10; mods |= UI_MOD_SHIFT; }
             int32_t named = ui_win_vk_to_key(vk);
             if (named != 0) {
                 (void)push_event_shell(s, (HostEvent){
@@ -2630,6 +2634,7 @@ static const WinIconMap k_win_icon_map[] = {
     { "doc.fill",                   "\xEE\xA2\xA5", "\xE2\x96\xA0", true },  // E8A5 Document / ■
     { "doc.text",                   "\xEE\xA2\xA5", "\xE2\x96\xA1", true },  // E8A5 Document / □
     { "doc.on.doc",                 "\xEE\xA3\x88", "\xE2\x96\xA1", true },  // E8C8 Copy / □
+    { "cube",                       "\xEE\x9E\xB8", "\xE2\x96\xA1", true },  // E7B8 Package / □
     { "arrow.up",                   "\xEE\x9D\x8A", "\xE2\x86\x91", true },  // E74A Up / ↑
     { "arrow.down",                 "\xEE\x9D\x8B", "\xE2\x86\x93", true },  // E74B Down / ↓
     { "arrow.left",                 "\xEE\x9C\xAB", "\xE2\x86\x90", true },  // E72B Back / ←

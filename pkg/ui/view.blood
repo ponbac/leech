@@ -1643,7 +1643,7 @@ pub fn View.on_drag<Msg>(mut v: ui.View<Msg>, send: |ui.DragEvent| -> Option<Msg
 }
 
 /// Mouse button carried by `ui.InputKind.Down` and `ui.InputKind.Up`.
-/// Desktop hosts currently emit `Left`; `Right` and `Middle` are forwarded when encoded on the host wire.
+/// Desktop hosts emit `Left` and `Right`; `Middle` is forwarded when encoded on the host wire.
 @derive(Copy, Eq, Hash, Show)
 pub enum Button {
     Left
