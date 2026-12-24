@@ -14,8 +14,8 @@ fn App.columns(a: App, w: f32) -> Columns {
     let c = Columns {
         name: 0.0
         thread: if wide && a.filters.shelf == .Worktrees && !a.disk.threads.is_empty() { w * 0.2 } else { 0.0 }
-        about: if a.lists_threads() { 68.0 } else if a.filters.shelf == .Cleanup { if wide { 170.0 } else { 118.0 } } else if a.disk.is_remote() { 100.0 } else { 0.0 }
-        safe: if a.filters.shelf == .Cleanup || a.disk.is_remote() { 0.0 } else if trees && wide { w * 0.24 } else { 100.0 }
+        about: if a.lists_threads() { 68.0 } else if a.filters.shelf == .Cleanup { if wide { 170.0 } else { 118.0 } } else if a.disk.all_remote() { 100.0 } else { 0.0 }
+        safe: if a.filters.shelf == .Cleanup || a.disk.all_remote() { 0.0 } else if trees && wide { w * 0.24 } else { 100.0 }
         age: 96.0
         size: 66.0
     }
@@ -124,7 +124,7 @@ priv fn cell(mut v: ui.View<Msg>, key: str, w: f32, text: str, alpha: f32, right
 }
 
 /// The small button that opens the thread of a row in T3 Code.
-priv fn thread_button(mut v: ui.View<Msg>, link: str) { v.button_box("open", "↗", .Fixed(28.0), .Fixed(26.0), control(mut v, false), .OpenThread(link.clone())) }
+priv fn thread_button(mut v: ui.View<Msg>, link: str) { v.button_box("open", "↗", .Fixed(28.0), .Fixed(26.0), control(mut v, false), .OpenLink(link.clone())) }
 
 priv fn thread_row(a: App, mut v: ui.View<Msg>, c: Columns, w: f32, row: u32) {
     let t: view Thread = a.disk.threads[row.to_u64()]
@@ -132,11 +132,11 @@ priv fn thread_row(a: App, mut v: ui.View<Msg>, c: Columns, w: f32, row: u32) {
     let link = thread_link(t.machine, t.owner.id)
     list_row(mut v, "thread$row", w, false, .Choose(row)) { mut v =>
         let folders = if use.folders == 1 { "1 folder" } else { "${count_text(use.folders)} folders" }
-        names(mut v, if link == "" { c.name } else { c.name - 28.0 - COLUMN_GAP }, t.owner.title, if t.owner.project == "" { folders } else { "${t.owner.project}  ·  $folders" }, .Middle)
+        names(mut v, if link == "" { c.name } else { c.name - 28.0 - COLUMN_GAP }, t.owner.title, "${a.prefix(a.host_of_thread(row))}${if t.owner.project == "" { "" } else { "${t.owner.project}  ·  " }}$folders", .Middle)
         if link != "" { thread_button(mut v, link) }
         cell(mut v, "state", c.about, t.owner.state.title(), if t.owner.state.finished() { 0.6 } else { 0.92 }, false)
         let k = a.thread_checks.get(row) ?? Checks {}
-        let safe = if k.safe > 0 { size_text(k.safe) } else if k.trees == 0 { "–" } else if k.checked < k.trees { "Not checked" } else { "Nothing" }
+        let safe = if a.host_of_thread(row) != "" { "" } else if k.safe > 0 { size_text(k.safe) } else if k.trees == 0 { "–" } else if k.checked < k.trees { "Not checked" } else { "Nothing" }
         cell(mut v, "safe", c.safe, safe, if k.safe > 0 { 1.0 } else { 0.5 }, false)
         cell(mut v, "age", c.age, age_text(days_since(use.touched, a.disk.now)), 0.72, false)
         cell(mut v, "size", c.size, size_text(use.bytes), 0.96, true)
@@ -165,7 +165,7 @@ priv fn item_row(a: App, mut v: ui.View<Msg>, c: Columns, w: f32, ix: u64) {
         cell(mut v, "about", c.about, d.label(it), 0.72, false)
         if c.safe > 0.0 {
             let (text, bright): (str, f32) = if a.reviews.get_view(it.node) is .Some(r) { (if c.safe > 150.0 && r.verdict.level != .Safe { r.verdict.text() } else { r.verdict.level.title() }, if r.verdict.level == .Safe { 1.0 } else { 0.72 }) }
-                else if !a.can_check(it) { (d.label(it), 0.5) } else if a.waits(it.node) { ("Checking…", 0.5) } else { ("Not checked", 0.5) }
+                else if d.is_remote(it.node) { ("", 0.5) } else if !a.can_check(it) { (d.label(it), 0.5) } else if a.waits(it.node) { ("Checking…", 0.5) } else { ("Not checked", 0.5) }
             cell(mut v, "safe", c.safe, text, bright, false)
         }
         cell(mut v, "age", c.age, age_text(it.age_days(d.now)), 0.72, false)

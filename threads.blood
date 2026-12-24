@@ -118,6 +118,12 @@ fn one_line(text: str) -> str {
     std.text.join(std.text.from_utf8_lossy(plain.view_of()).split_whitespace(), " ")
 }
 
+/// Whether a path has no line breaks and nothing else that a terminal takes for a command.
+fn is_plain(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < 0x20 || text.byte(i) == 0x7f { return false } }
+    true
+}
+
 /// The threads that work in the folder at `path` or in a folder around it. A worktree goes as a
 /// whole, so it also belongs to those that work in a part of it.
 fn users(threads: Vec<Thread>, path: str, worktree: bool) -> Vec<u64> {

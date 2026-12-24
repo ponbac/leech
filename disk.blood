@@ -48,15 +48,27 @@ fn Shelf.ix(s: Shelf) -> u64 { match s { .Cleanup => 0, .Worktrees => 1, .Thread
 /// it through.
 @derive(Copy) pub struct Use { bytes: u64 = 0, folders: u64 = 0, touched: u32 = 0, shown: bool = false }
 
-pub struct Disk {
-    /// The folder that was read and the path to show for it.
-    root: str
+/// A folder that was read, and the nodes that came from it.
+pub struct Source {
+    /// Its first node, which stands for the folder itself, and the one after its last.
+    node: u32 = 0
+    end: u32 = NONE
     /// The machine that it is on, or nothing for this one. Leech changes nothing on another machine.
-    host: str = ""
+    host: str
+    root: str
+    /// The path to show for it, and whether it is all of the machine.
+    place: str
+    whole: bool = false
     /// Whether that machine runs Linux, which decides what belongs to the system.
     linux: bool
-    /// Why the scan is not complete, or nothing. Only the connection to another machine can fail.
-    lost: str = ""
+    /// The number of its first thread.
+    thread: u32 = 0
+}
+
+pub struct Disk {
+    /// The folder that a scan read. After `join` there is one of each scan, below a root that is no
+    /// folder at all.
+    parts: Vec<Source>
     nodes: Vec<Node>
     names: std.bytes.Bytes
     /// Largest first once the disk is complete.
@@ -83,22 +95,61 @@ pub struct Disk {
     now: u32
 }
 
-pub fn Disk.new(root: str, now: u32) -> Disk { Disk.on("", std.os.linux(), root, now) }
+pub fn Disk.new(root: str, now: u32) -> Disk { Disk.of(Source { host: "", root: root.clone(), place: root.clone(), linux: std.os.linux() }, now) }
 
-fn Disk.on(host: str, linux: bool, root: str, now: u32) -> Disk {
-    let d = Disk { root: root.clone(), host: host.clone(), linux, nodes: [Node { dir: true }], names: std.bytes.Bytes.new(), now }
-    d.nodes[0].role = if linux && linux_system(root) { INSTALLED } else if root.contains("/.") || root.contains("/Library") { SYSTEM } else { PROJECT }
-    d
+/// The disk of a folder before anything was read.
+fn Disk.of(move p: Source, now: u32) -> Disk {
+    let role = if p.linux && linux_system(p.root) { INSTALLED } else if p.root.contains("/.") || p.root.contains("/Library") { SYSTEM } else { PROJECT }
+    Disk { parts: [move p], nodes: [Node { dir: true, role }], names: std.bytes.Bytes.new(), now }
 }
 
-/// The same place on the same machine, before anything was read.
-fn Disk.unread(d: Disk) -> Disk { Disk.on(d.host, d.linux, d.root, d.now) }
+/// The disk that several finished ones are together. Each is a folder of a new root.
+fn Disk.joined() -> Disk { Disk { parts: [], nodes: [Node { dir: true, role: SYSTEM }], names: std.bytes.Bytes.new(), now: 0 } }
 
-fn Disk.is_remote(d: Disk) -> bool { d.host != "" }
+/// Copies a finished disk of one part into a joined one. Its numbers go up by those that are taken.
+/// `sort` and `measure` have to follow.
+fn Disk.add(mut d: Disk, p: Disk) {
+    let (node, names, thread) = (d.nodes.len().to_u32(), d.names.len().to_u32(), d.threads.len().to_u32())
+    d.parts.push(Source { node, end: node + p.nodes.len().to_u32(), thread, ..p.parts[0].clone() })
+    for n in p.nodes { d.nodes.push(Node { parent: n.parent + node, first: raised(n.first, node), next: raised(n.next, node), name_at: n.name_at + names, bloat: 0, ..n }) }
+    d.nodes[node.to_u64()].parent = 0
+    d.nodes[node.to_u64()].next = d.nodes[0].first
+    d.nodes[0].first = node
+    d.nodes[0].bytes += p.bytes(0)
+    d.names.push_bytes(p.names.view_of())
+    for it in p.items { d.items.push(Item { node: it.node + node, matched: false, ..it }) }
+    for t in p.trees { d.trees.push(t + node) }
+    for t in p.threads { d.threads.push(t.clone()) }
+    for n in p.workers.keys() { d.workers.insert(n + node, [w + thread.to_u64() for w in p.workers_of(n)]) }
+    for k in p.made_for.keys() { d.made_for.insert((k.0 + node, k.1 + thread.to_u64()), p.made_for.get(k) ?? NONE) }
+    for n in p.own.keys() { d.own.insert(n + node, p.own.get(n) ?? 0) }
+    d.files += p.files
+    d.denied += p.denied
+    d.now = std.num.max(d.now, p.now)
+}
+
+priv fn raised(node: u32, by: u32) -> u32 { if node == NONE { NONE } else { node + by } }
+
+/// The part that `node` came from. None for the root of a joined disk, which is nowhere.
+fn Disk.part_of(d: Disk, node: u32) -> Option<view Source> {
+    for p in d.parts { if node >= p.node && node < p.end { return .Some(p) } }
+    .None
+}
+
+/// Whether Leech can only look at `node`, because it is not a file or a folder of this machine.
+fn Disk.is_remote(d: Disk, node: u32) -> bool { if d.part_of(node) is .Some(p) { p.host != "" } else { true } }
+
+/// Whether nothing here is on this machine.
+fn Disk.all_remote(d: Disk) -> bool { for p in d.parts { if p.host == "" { return false } }; true }
+
+/// The folder that was read, for a disk that no other was joined to.
+fn Disk.root(d: Disk) -> str { d.parts[0].root.clone() }
+
+/// Whether `node` is a folder that a scan began with, or the root of a joined disk.
+fn Disk.is_top(d: Disk, node: u32) -> bool { node == 0 || d.parent(node) == 0 && d.parts.len() > 1 }
 
 /// Adds one batch to the tree and to every total above it.
 pub fn Disk.merge(mut d: Disk, move b: Batch) {
-    if b.lost != "" { d.lost = b.lost.clone() }
     if !b.threads.is_empty() { d.threads = b.threads.clone() }
     d.late.push(move b)
     // A folder can arrive before its parent. It then waits for a later batch.
@@ -157,7 +208,7 @@ priv fn Disk.judge(mut d: Disk, node: u32) {
     let p = d.nodes[i].parent
     // Some systems keep the home folders in /var/home.
     let homes = d.nodes[p.to_u64()].role == INSTALLED && d.name(node) == "home" && d.path(node) == "/var/home"
-    if !homes && (d.nodes[p.to_u64()].role == INSTALLED || p == 0 && d.linux && d.root == "/" && linux_system("/${d.name(node)}")) { d.nodes[i].role = INSTALLED; return }
+    if !homes && (d.nodes[p.to_u64()].role == INSTALLED || p == 0 && d.parts[0].linux && d.parts[0].root == "/" && linux_system("/${d.name(node)}")) { d.nodes[i].role = INSTALLED; return }
     // A real checkout may itself be named target, .next, or node_modules.
     if (d.nodes[i].marks & GIT) != 0 { d.nodes[i].role = PROJECT; return }
     let project = homes || d.nodes[p.to_u64()].role == PROJECT
@@ -252,7 +303,7 @@ pub fn Disk.finish(mut d: Disk) {
 /// The linked worktrees, and the other folders that threads work in. The root can be a part of one.
 priv fn Disk.work_folders(d: Disk) -> Vec<u32> {
     let out = d.trees.clone()
-    let root = short_name(d.root)
+    let root = short_name(d.root())
     let seen = std.Set.new<u32>()
     for t in d.threads {
         for f in t.folders {
@@ -491,7 +542,8 @@ pub fn Disk.remove(mut d: Disk, node: u32) {
         continue()
     }
     d.own = d.own_sizes(d.own.keys())
-    if d.item_at(node) is .Some(ix) { d.items[ix].gone = true }
+    let ix = d.owner.get(node) ?? NONE
+    if ix != NONE { d.items[ix.to_u64()].gone = true }
 }
 
 pub fn Disk.item_at(d: Disk, node: u32) -> Option<u64> {
@@ -503,10 +555,16 @@ pub fn Disk.item_at(d: Disk, node: u32) -> Option<u64> {
 }
 
 pub fn Disk.name(d: Disk, node: u32) -> str {
-    if node == 0 { return if d.root.ends_with("/") { d.root.clone() } else { last_part(d.root) } }
+    if d.is_top(node) {
+        let .Some(p) = d.part_of(node) else { return "All machines" }
+        return if d.parts.len() > 1 { machine_name(p.host) } else if p.root.ends_with("/") { p.root.clone() } else { last_part(p.root) }
+    }
     let n = d.nodes[node.to_u64()]
     std.text.from_utf8_lossy(d.names.view_range(n.name_at.to_u64(), n.name_at.to_u64() + n.name_len.to_u64()))
 }
+
+/// What to call a machine.
+fn machine_name(host: str) -> str { if host != "" { host.clone() } else if std.os.target_os() == 1 { "This Mac" } else { "This computer" } }
 
 priv fn last_part(path: str) -> str {
     let parts = path.split("/")
@@ -514,16 +572,16 @@ priv fn last_part(path: str) -> str {
 }
 
 pub fn Disk.path(d: Disk, node: u32) -> str {
-    if node == 0 { return d.root.clone() }
+    let .Some(p) = d.part_of(node) else { return "" }
     let below = d.below(node)
-    if d.root.ends_with("/") { "${d.root}${below[1..below.len()]}" } else { "${d.root}$below" }
+    if below != "" && p.root.ends_with("/") { "${p.root}${below[1..below.len()]}" } else { "${p.root}$below" }
 }
 
-/// The path of `node` below the root, with its leading slash.
+/// The path of `node` below the folder that was read, with its leading slash.
 pub fn Disk.below(d: Disk, node: u32) -> str {
     let out = ""
     let at = node
-    while at != 0 { out = "/${d.name(at)}$out"; at = d.parent(at) }
+    while !d.is_top(at) { out = "/${d.name(at)}$out"; at = d.parent(at) }
     out
 }
 

@@ -10,10 +10,10 @@ struct Bulk {
 }
 
 fn Disk.can_trash(d: Disk, node: u32) -> bool {
-    if std.os.target_os() == 2 || d.is_remote() { return false }
+    if std.os.target_os() == 2 || d.is_remote(node) { return false }
     let .Some(ix) = d.item_at(node) else { return false }
     let it = d.items[ix]
-    node != 0 && it.matched && it.kind.drains() && d.is_dir(node) && d.bloat(node) > 0
+    !d.is_top(node) && it.matched && it.kind.drains() && d.is_dir(node) && d.bloat(node) > 0
 }
 
 fn App.bulk_size(a: App) -> u64 {
@@ -65,4 +65,5 @@ fn App.folder_done(mut a: App, node: u32, problem: str) {
     a.bulk = Bulk {}
     a.note = if failed == 0 { "${size_text(bytes)} moved to Trash." } else { "${size_text(bytes)} moved · $failed failed." }
     a.after_trash(bytes)
+    a.settle()
 }

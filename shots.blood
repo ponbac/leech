@@ -7,27 +7,31 @@ namespace leech.shots
 priv const W: f32 = 1440.0
 priv const H: f32 = 900.0
 
-priv struct Late { at: u64, batch: leech.Batch }
+priv struct Late { at: u64, news: leech.News }
 
 /// `args` is FROM and TO in seconds, how much faster than real time the scan plays, and how many
 /// frames to move on for each one that is written.
-pub fn run(move app: leech.App, args: [str]) -> u8 needs { ui.WindowHost, leech.Skin, std.sys.Stdio, std.os.Libc, std.sys.Fs, std.sys.Process, leech.Folder, std.tasks.Tasks } {
+pub fn run(move app: leech.App, args: [str]) -> u8 needs { ui.WindowHost, leech.Skin, leech.Volume, std.sys.Stdio, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, leech.Folder, std.tasks.Tasks } {
     if args.len < 2 { std.sys.Stdio.eprintln("usage: leech ROOT --render FROM TO [SPEED [EVERY [flow|intro]]]"); return 2 }
-    let scan = leech.Scan.new()
-    defer (move scan).close()
-    let (host, root, t3) = (app.disk.host.clone(), app.disk.root.clone(), app.t3.clone())
+    app.act(.Rescan)
+    let .Read { slot, turn, host, folder } = app.jobs[0].clone() else { return 1 }
+    let line = leech.Line.new(leech.home_folder(), leech.t3_home())
+    defer (move line).close()
+    line.want(app.turns)
+    let _ = line.todo.send(leech.Reader { slot, turn, host, folder })
     let tape: Vec<Late> = []
     let start = std.perf.now_ns()
-    let problem = ""
     scope {
-        let reader = fork { scan.read_from(host, root, t3) }
-        while scan.next() is .Some(b) {
-            if b.lost != "" { problem = b.lost.clone() }
-            tape.push(Late { at: std.perf.now_ns() - start, batch: move b })
+        let work = fork { line.read_next() }
+        loop {
+            let news = try { line.news.recv()? } catch { std.sync.ChannelClosed {} => break }
+            let end = news.what is .End(_)
+            if news.what is .End(problem) && problem != "" { std.sys.Stdio.eprintln("leech: $problem") }
+            tape.push(Late { at: std.perf.now_ns() - start, news: move news })
+            if end { break }
         }
-        reader.join_ok()
+        work.join_ok()
     }
-    if problem != "" { std.sys.Stdio.eprintln("leech: $problem"); return 1 }
     tape.reverse()
     render(move app, move tape, std.num.parse_f64(args[0]) ?? 0.0, std.num.parse_f64(args[1]) ?? 0.0, if args.len > 2 { std.num.parse_f64(args[2]) ?? 1.0 } else { 1.0 }, if args.len > 3 { (std.num.parse_f64(args[3]) ?? 1.0).to_u64() } else { 1 }, if args.len > 4 { args[4] } else { "" })
 }
@@ -108,7 +112,6 @@ fn render(move app: leech.App, move tape: Vec<Late>, from: f64, to: f64, speed: 
     if !app.flow.enabled && mode != "" { std.sys.Stdio.eprintln("leech: cutaway shader failed"); return 6 }
     let scene = ui.Scene.open<leech.Msg>(2048, W, H)
     app.resize(W, H)
-    app.act(.Rescan)
     let dt: f32 = 1.0 / 60.0
     let px: buf<u8> = std.buf.new<u8>()
     let last = (to * 60.0).to_u64()
@@ -117,12 +120,11 @@ fn render(move app: leech.App, move tape: Vec<Late>, from: f64, to: f64, speed: 
     for frame in 0..last {
         if app.reading {
             let until = (frame.to_f64() * speed * 1.0e9 / 60.0).to_u64()
+            app.clock = (until.to_f64() / 1.0e9).to_f32()
             while !tape.is_empty() && tape[tape.len() - 1].at <= until {
                 let next = try { tape.pop()? } catch { NotFound {} => break }
-                app.disk.merge(move next.batch)
+                app.hear(move next.news)
             }
-            app.took = (until.to_f64() / 1.0e9).to_f32()
-            app.grew(!tape.is_empty())
             end = frame
         } else if mode == "intro" {
             intro(mut app, frame - end)

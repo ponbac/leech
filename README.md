@@ -27,10 +27,18 @@ The Windows preview includes the live flat map, search, filters, worktree inspec
 
 ## Linux
 
-[Build Leech](#build-for-linux) and run it with a folder, or without one to read the whole machine.
+[Build Leech](#build-for-linux) and run it with a folder, or without one to choose in the window. The first time that shows the whole machine.
 
 ```sh
 leech ~/dev
+```
+
+`linux/leech.desktop` puts Leech in the app launcher:
+
+```sh
+install -D leech ~/.local/bin/leech
+install -Dm644 linux/leech.desktop -t ~/.local/share/applications
+install -Dm644 linux/leech.svg -t ~/.local/share/icons/hicolor/scalable/apps
 ```
 
 The window needs Wayland or X11 and a Vulkan driver. A scan enters the local disks and btrfs subvolumes that are mounted below the folder. It skips network shares, snapshots, the kernel's own folders and the layers of running containers, and it never follows links. Sizes are allocated blocks, so a total can exceed the disk on btrfs: compressed files count at their full size and every copy of a shared file counts. **Move to Trash** uses `gio trash`. Folders that belong to the package manager, such as `/usr` and `/var`, are never offered for cleanup as project output.
@@ -39,7 +47,7 @@ The window needs Wayland or X11 and a Vulkan driver. A scan enters the local dis
 
 Leech draws the disk as it scans. Larger tiles use more space. Red shows folders worth a closer look, such as build output, package caches and local model downloads. Switch to **3D** to follow a large file through its parent folders. Each layer has its own size scale.
 
-![Leech showing the path from a sample workspace to node_modules](docs/leech.png)
+![Leech showing two machines, and the path to the largest file on one of them](docs/leech.png)
 
 ## Find and review folders
 
@@ -57,7 +65,7 @@ Worktrees and individual large files are for inspection only. Run Git checks onl
 
 **Check all with Git** checks every worktree in the list without GitHub, the largest first, and adds up what is safe to delete. It gives the same levels as `leech worktrees`, which also prints the commands.
 
-On a machine with [T3 Code](#threads-of-t3-code) a worktree has the title of the thread or the subagent that it was made for, with the folder below it, and **Threads** lists each thread with its state and the space of its folders. Click a state to see only its threads, or a thread to see only its folders. **Open in T3 Code**, or ↗ in a list, opens the thread in the T3 Code app. This also works for the threads of [another machine](#another-machine) that the app is connected to. Search finds titles, projects and ids too.
+On a machine with [T3 Code](#threads-of-t3-code) a worktree has the title of the thread or the subagent that it was made for, with the folder below it, and **Threads** lists each thread with its state and the space of its folders. Click a state to see only its threads, or a thread to see only its folders. **Open in T3 Code**, or ↗ in a list, opens the thread in the T3 Code app. This also works for the threads of [another machine](#other-machines) that the app is connected to. Search finds titles, projects and ids too.
 
 ## Command line
 
@@ -94,13 +102,19 @@ The state of the thread also decides about its worktrees, here, in `leech worktr
 
 Leech reads this from T3's database with `sqlite3` and never writes to it. The format is private to T3, so an update of T3 can break this part. Leech then says that it cannot read the threads, and calls no worktree safe.
 
-## Another machine
+## Other machines
 
-`leech HOST:FOLDER` shows the disk of a machine that you reach with `ssh`, in the window on this one:
+The window can show the disks of machines that you reach with `ssh`, one or several at once. They are at the top, next to this one. Tick those that you want to see together. Every tab then has the folders, worktrees and threads of all of them, and the map has a tile for each machine.
+
+- **+** adds a machine: `dev-1`, `me@dev-1:~/dev` or `dev-1:/` for all of it. A folder of this computer, such as `~/dev`, takes the place of the one that is shown for it. **×** removes a machine from the list, once it is not ticked.
+- A machine that is ready does not wait for the others. One that cannot be read says why, with **Try again**.
+- When Tailscale wants you to sign in first, Leech has a button that opens the page, and goes on after that.
+
+Leech keeps the list in `~/.config/leech/machines`, with `[x]` for the ticked ones. A window that you open for certain folders shows only those, and does not change the list:
 
 ```sh
 leech dev-1:/                      # the whole machine
-leech me@dev-1:~/dev
+leech ~/dev me@dev-1:~/dev         # two at once
 ```
 
 The other machine needs a Leech from the same source, on its `PATH` or in `~/.local/bin`. On a server a build without a window is enough:
@@ -111,7 +125,7 @@ ssh dev-1 mkdir -p .local/bin
 scp leech dev-1:.local/bin/leech
 ```
 
-Leech runs `ssh` without asking for anything, so the connection must work without a password prompt. The scan runs over there and only sends names, sizes, dates and the titles, projects and ids of T3 threads. This view is for looking: **Move to Trash**, **Show in Folder** and the Git checks work on this machine only. To clean up, run `leech report` on the other one.
+Leech runs `ssh` without asking for anything, so the connection must work without a password prompt. The scan runs over there and only sends names, sizes, dates and the titles, projects and ids of T3 threads. Another machine is for looking: **Move to Trash**, **Show in Folder** and the Git checks work on this one only. To clean up, run `leech report` on the other one.
 
 ## Build for Windows
 
