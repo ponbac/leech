@@ -15,12 +15,12 @@ pub fn run(move app: leech.App, args: [str]) -> u8 needs { ui.WindowHost, leech.
     if args.len < 2 { std.sys.Stdio.eprintln("usage: leech ROOT --render FROM TO [SPEED [EVERY [flow|intro]]]"); return 2 }
     let scan = leech.Scan.new()
     defer (move scan).close()
-    let (host, root) = (app.disk.host.clone(), app.disk.root.clone())
+    let (host, root, t3) = (app.disk.host.clone(), app.disk.root.clone(), app.t3.clone())
     let tape: Vec<Late> = []
     let start = std.perf.now_ns()
     let problem = ""
     scope {
-        let reader = fork { scan.read_from(host, root) }
+        let reader = fork { scan.read_from(host, root, t3) }
         while scan.next() is .Some(b) {
             if b.lost != "" { problem = b.lost.clone() }
             tape.push(Late { at: std.perf.now_ns() - start, batch: move b })
@@ -44,7 +44,7 @@ priv fn script(mut a: leech.App, frame: u64) {
         650 => if !a.results.is_empty() { a.act(.Pick(a.disk.items[a.results[0].to_u64()].node)) }
         735 => a.act(.Locate)
         900 => { a.act(.Go(0)); a.act(.ResetFilters) }
-        940 => a.act(.Trees(true))
+        940 => a.act(.Show(.Worktrees))
         995 => if !a.results.is_empty() { a.act(.Pick(a.disk.items[a.results[0].to_u64()].node)) }
         _ => {}
     }

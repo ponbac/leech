@@ -39,6 +39,12 @@ priv const INSTALLED: u8 = 5
 
 @derive(Copy) pub struct Sum { bytes: u64 = 0, count: u64 = 0 }
 
+/// What the panel lists: folders that can go, linked worktrees, or the threads of T3 Code.
+@derive(Copy, Eq) pub enum Shelf { Cleanup, Worktrees, Threads }
+
+/// What a thread takes below the folder on the map, and whether the filters let it through.
+@derive(Copy) pub struct Use { bytes: u64 = 0, touched: u32 = 0, shown: bool = false }
+
 pub struct Disk {
     /// The folder that was read and the path to show for it.
     root: str
@@ -53,7 +59,13 @@ pub struct Disk {
     /// Largest first once the disk is complete.
     items: Vec<Item> = []
     trees: Vec<u32> = []
-    worktrees: bool = false
+    /// The threads that work below the root, what each one takes, and by node who works in a place,
+    /// which is a worktree or another folder of a thread, and the bytes of the place.
+    threads: Vec<Thread> = []
+    uses: Vec<Use> = []
+    workers: std.Map<u32, Vec<u64>> = std.Map.new()
+    own: std.Map<u32, u64> = std.Map.new()
+    shelf: Shelf = .Cleanup
     /// The item that is a node or holds it, by node, for bloat only.
     owner: std.Map<u32, u32> = std.Map.new()
     /// Folders that arrived before their parent.
@@ -81,6 +93,7 @@ fn Disk.is_remote(d: Disk) -> bool { d.host != "" }
 /// Adds one batch to the tree and to every total above it.
 pub fn Disk.merge(mut d: Disk, move b: Batch) {
     if b.lost != "" { d.lost = b.lost.clone() }
+    if !b.threads.is_empty() { d.threads = b.threads.clone() }
     d.late.push(move b)
     // A folder can arrive before its parent. It then waits for a later batch.
     let left = d.late.len()
@@ -187,19 +200,28 @@ pub fn Disk.finish(mut d: Disk) {
         if d.nodes[i].role == BLOAT || d.nodes[i].role == UNSEEN { continue }
         d.nodes[above].newest = std.num.max(d.nodes[above].newest, d.nodes[i].newest)
     }
-    // A cache containing a worktree is not safe to offer for cleanup.
-    if !d.trees.is_empty() {
+    // A cache is not safe to offer for cleanup when it has a worktree in it or a thread works there.
+    let places = d.work_folders()
+    if !places.is_empty() {
         let protected = std.Set.new<u32>()
-        for node in d.trees {
+        for node in places {
             let at = node
-            while at != 0 {
-                at = d.parent(at)
+            loop {
                 if d.nodes[at.to_u64()].role == BLOAT { let _ = protected.insert(at) }
+                if at == 0 { break }
+                at = d.parent(at)
             }
         }
         let items = std.mem.replace(mut d.items, [])
         for item in items { if !protected.contains(item.node) { d.items.push(item) } }
-        for node in d.trees { d.items.push(Item { node, kind: .Tree }) }
+        for node in places {
+            d.items.push(Item { node, kind: .Tree })
+            let mine = users(d.threads, short_name(d.path(node)), d.is_linked(node))
+            let threads: view Vec<Thread> = d.threads
+            mine.sort_by { (a: u64, b: u64) -> Ordering => threads[b].owner.state.cmp(threads[a].owner.state) }
+            if !mine.is_empty() { d.workers.insert(node, move mine) }
+        }
+        d.own = d.own_sizes(places)
     }
     let built = std.Map.new<u32, u32>()
     for it in d.items {
@@ -217,6 +239,20 @@ pub fn Disk.finish(mut d: Disk) {
     // and ancestors participate in subsequent filter updates.
     for n in mut d.nodes { n.bloat = 0 }
     d.measure(Filters {}, 0)
+}
+
+/// The linked worktrees, and the other folders that threads work in.
+priv fn Disk.work_folders(d: Disk) -> Vec<u32> {
+    let out = d.trees.clone()
+    let seen = std.Set.new<u32>()
+    for t in d.threads {
+        for f in t.folders {
+            let .Some(node) = d.find(f) else { continue }
+            let role = d.nodes[node.to_u64()].role
+            if d.is_dir(node) && role != INSTALLED && role != UNSEEN && !d.in_tree(node) && seen.insert(node) { out.push(node) }
+        }
+    }
+    out
 }
 
 /// Puts the largest item first.
@@ -240,13 +276,16 @@ pub struct Filters {
     size: u64 = 0
     categories: u32 = 0
     query: str = ""
-    trees: bool = false
+    shelf: Shelf = .Cleanup
+    /// The only thread to show.
+    thread: Option<u32> = .None
 }
 
-fn Filters.active(f: Filters) -> bool { f.trees || f.age != 0 || f.size != 0 || f.categories != 0 || f.query != "" }
+fn Filters.active(f: Filters) -> bool { f.shelf != .Cleanup || f.age != 0 || f.size != 0 || f.categories != 0 || f.query != "" }
 
-fn Kind.bit(k: Kind) -> u32 { 1u32 << k.ix().to_u32() }
-fn Filters.selected(f: Filters, k: Kind) -> bool { (f.categories & k.bit()) != 0 }
+/// The rows of the panel are kinds or, for threads, states. `categories` has a bit for each.
+fn row_bit(row: u64) -> u32 { 1u32 << row.to_u32() }
+fn Filters.selects(f: Filters, row: u64) -> bool { (f.categories & row_bit(row)) != 0 }
 
 fn Disk.under(d: Disk, node: u32, scope: u32) -> bool {
     if scope == 0 { return true }
@@ -267,26 +306,30 @@ pub fn Disk.measure(mut d: Disk, f: Filters, scope: u32) {
             i = d.nodes[i].parent.to_u64()
         }
     }
-    d.worktrees = f.trees
+    d.shelf = f.shelf
     let terms = std.text.lower(f.query.trim()).split(" ")
     d.sums = [Sum {}; 16]
+    d.uses = if f.shelf == .Threads { d.thread_uses(f, terms, scope) } else { [] }
     for ix in 0..d.items.len() {
         let it = d.items[ix]
         d.items[ix].matched = false
         let bytes = d.bytes(it.node)
-        if (it.kind == .Tree) != f.trees || it.gone || bytes == 0 || bytes < MIN_BYTES[f.size] || it.age_days(d.now) < AGES[f.age] { continue }
-        if !d.under(it.node, scope) { continue }
-        if f.query != "" {
-            let path = std.text.lower("${d.below(it.node)} ${it.kind.label()}")
-            let ok = for term in terms { if term != "" && !path.contains(term) { break false } } else { true }
-            if !ok { continue }
+        if it.gone || bytes == 0 || !d.on_shelf(it, f.shelf) || !d.under(it.node, scope) { continue }
+        let row = it.kind.ix()
+        if f.shelf == .Threads {
+            // The most active thread decides, as it does about the verdict.
+            let .Some(w) = d.lead(it.node, f.thread) else { continue }
+            row = d.threads[w].owner.state.ix()
+        } else {
+            if d.size_of(it) < MIN_BYTES[f.size] || it.age_days(d.now) < AGES[f.age] { continue }
+            if !has_all("${d.below(it.node)} ${it.kind.label()}", terms) { continue }
+            d.sums[row].count += 1
         }
-        // The size order puts a containing worktree ahead of its children.
-        if f.trees && d.covered(it.node) { continue }
-        d.sums[it.kind.ix()].bytes += bytes
-        d.sums[it.kind.ix()].count += 1
-        if f.categories != 0 && !f.selected(it.kind) { continue }
+        d.sums[row].bytes += d.size_of(it)
+        if f.categories != 0 && !f.selects(row) && !d.works_for_selected(it.node, f) { continue }
         d.items[ix].matched = true
+        // The size order puts a containing worktree ahead of its children, and its red covers theirs.
+        if f.shelf != .Cleanup && d.covered(it.node) { continue }
         let i = it.node.to_u64()
         loop {
             d.nodes[i].bloat += bytes
@@ -295,15 +338,90 @@ pub fn Disk.measure(mut d: Disk, f: Filters, scope: u32) {
             continue()
         }
     }
+    // The rows ignore which of them are selected.
+    for i in 0..d.uses.len() {
+        let row = d.threads[i].owner.state.ix()
+        if d.uses[i].shown { d.sums[row].count += 1 }
+        if f.categories != 0 && !f.selects(row) { d.uses[i].shown = false }
+    }
 }
 
+/// Whether something around `node`, or `node` itself, is marked as a whole already.
 fn Disk.covered(d: Disk, node: u32) -> bool {
     let at = node
-    while at != 0 {
-        at = d.parent(at)
-        if (d.nodes[at.to_u64()].marks & LINKED) != 0 && d.bloat(at) == d.bytes(at) { return true }
+    while d.bloat(at) != d.bytes(at) { if at == 0 { return false }; at = d.parent(at) }
+    true
+}
+
+/// The bytes of each of `places`. One inside another counts on its own, not for the one around it.
+fn Disk.own_sizes(d: Disk, places: Vec<u32>) -> std.Map<u32, u64> {
+    let own = std.Map.new<u32, u64>()
+    for p in places { own.insert(p, d.bytes(p)) }
+    for p in places {
+        let at = p
+        while at != 0 {
+            at = d.parent(at)
+            if own.contains(at) { own.insert(at, (own.get(at) ?? 0) - d.bytes(p)); break }
+        }
     }
+    own
+}
+
+/// What an item takes. The places in a worktree or in the folder of a thread have a size of their own.
+fn Disk.size_of(d: Disk, it: Item) -> u64 { d.own.get(it.node) ?? d.bytes(it.node) }
+
+/// Whether `node` is a worktree or in one.
+fn Disk.in_tree(d: Disk, node: u32) -> bool {
+    let at = node
+    while at != 0 && !d.is_linked(at) { at = d.parent(at) }
+    d.is_linked(at)
+}
+
+fn Disk.is_linked(d: Disk, node: u32) -> bool { (d.nodes[node.to_u64()].marks & LINKED) != 0 }
+
+/// The threads that work in the place at `node`, the most active first.
+fn Disk.workers_of(d: Disk, node: u32) -> Vec<u64> { d.workers.get(node) ?? [] }
+
+/// The first of them that the filters show.
+fn Disk.lead(d: Disk, node: u32, only: Option<u32>) -> Option<u64> {
+    for w in d.workers_of(node) { if d.uses[w].shown && !(only is .Some(t) && t.to_u64() != w) { return .Some(w) } }
+    .None
+}
+
+/// Whether a thread of a selected state works in the place at `node`. A more active one can be there
+/// too, and the place then counts for the state of that one.
+priv fn Disk.works_for_selected(d: Disk, node: u32, f: Filters) -> bool {
+    if f.shelf == .Threads { for w in d.workers_of(node) { if d.uses[w].shown && f.selects(d.threads[w].owner.state.ix()) { return true } } }
     false
+}
+
+priv fn Disk.on_shelf(d: Disk, it: Item, shelf: Shelf) -> bool {
+    match shelf { .Cleanup => it.kind != .Tree, .Worktrees => it.kind == .Tree && d.is_linked(it.node), .Threads => it.kind == .Tree && d.workers.contains(it.node) }
+}
+
+priv fn has_all(text: str, terms: Vec<str>) -> bool {
+    let low = std.text.lower(text)
+    for term in terms { if term != "" && !low.contains(term) { return false } }
+    true
+}
+
+/// Size and age are those of all folders of the thread together.
+priv fn Disk.thread_uses(d: Disk, f: Filters, terms: Vec<str>, scope: u32) -> Vec<Use> {
+    let uses: Vec<Use> = []
+    for _ in d.threads { uses.push(Use {}) }
+    for it in d.items {
+        if d.bytes(it.node) == 0 || !d.on_shelf(it, .Threads) || !d.under(it.node, scope) { continue }
+        for i in d.workers_of(it.node) {
+            uses[i].bytes += d.size_of(it)
+            uses[i].touched = std.num.max(uses[i].touched, it.touched)
+        }
+    }
+    for i in 0..uses.len() {
+        let t: view Thread = d.threads[i]
+        let u = uses[i]
+        uses[i].shown = u.bytes > 0 && u.bytes >= MIN_BYTES[f.size] && days_since(u.touched, d.now) >= AGES[f.age] && has_all("${t.owner.title} ${t.owner.project} ${t.owner.id} ${std.text.join(t.folders, " ")}", terms)
+    }
+    uses
 }
 
 /// Takes a folder that went to the Trash out of every total.
@@ -316,6 +434,7 @@ pub fn Disk.remove(mut d: Disk, node: u32) {
         i = d.nodes[i].parent.to_u64()
         continue()
     }
+    d.own = d.own_sizes(d.own.keys())
     if d.item_at(node) is .Some(ix) { d.items[ix].gone = true }
 }
 
@@ -323,7 +442,8 @@ pub fn Disk.item_at(d: Disk, node: u32) -> Option<u64> {
     let index = d.owner.get(node) ?? NONE
     if index == NONE { return .None }
     let ix = index.to_u64()
-    if d.worktrees && !d.items[ix].matched || (d.items[ix].kind == .Tree) != d.worktrees || d.items[ix].gone { .None } else { .Some(ix) }
+    let trees = d.shelf != .Cleanup
+    if trees && !d.items[ix].matched || (d.items[ix].kind == .Tree) != trees || d.items[ix].gone { .None } else { .Some(ix) }
 }
 
 pub fn Disk.name(d: Disk, node: u32) -> str {

@@ -120,7 +120,7 @@ priv fn crisp(v: f32) -> f32 { std.f32.floor(v * 2.0 + 0.5) * 0.5 }
 pub fn cells(d: Disk, node: u32, w: f32, h: f32, matches: bool) -> Vec<Cell> {
     let out: Vec<Cell> = []
     let r = ui.Rect.new(0.0, 0.0, w, h)
-    if d.worktrees && d.item_at(node).is_some() && d.bloat(node) == d.bytes(node) {
+    if d.shelf != .Cleanup && d.item_at(node).is_some() && d.bloat(node) == d.bytes(node) {
         out.push(Cell { node, top: node, bytes: d.bytes(node), rect: r, at: r, depth: 0, up: NONE })
     } else { fill(d, node, r, 0, NONE, matches, false, mut out) }
     for i in 0..out.len() {

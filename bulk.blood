@@ -55,7 +55,7 @@ fn App.move_folders(mut a: App) {
 fn App.folder_done(mut a: App, node: u32, problem: str) {
     if problem == "" {
         a.bulk.moved += a.disk.bytes(node)
-        a.disk.remove(node)
+        a.remove(node)
     } else { a.bulk.failed += 1 }
     a.bulk.pending -= 1
     if a.bulk.pending != 0 { return }

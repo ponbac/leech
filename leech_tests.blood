@@ -137,7 +137,7 @@ test "a real folder: totals, nesting, orphans, links, clones and removal" {
         assert it.age_days(d.now) == 0
         d.measure(Filters { age: 1 }, 0)
         assert d.bloat(0) == 0
-        d.measure(Filters { categories: Kind.Rust.bit() }, 0)
+        d.measure(Filters { categories: row_bit(Kind.Rust.ix()) }, 0)
         assert d.bloat(0) == 0 && d.sums[Kind.Node.ix()].bytes == bytes
         d.remove(it.node)
         d.measure(Filters {}, 0)
@@ -332,17 +332,17 @@ test "worktrees and their caches are separate scopes, Git checks are read only" 
         a.act(.ResetFilters)
         assert a.disk.trees.len() == 1 && a.results.len() == 1
         let cache = a.found()
-        a.act(.Trees(true))
+        a.act(.Show(.Worktrees))
         assert a.results.len() == 1 && a.found() > cache && a.found() == a.disk.bytes(a.disk.trees[0])
         a.act(.Pick(a.disk.trees[0]))
         a.act(.Drain)
         assert !a.armed && a.jobs.is_empty()
         a.act(.CheckTree(false))
-        assert a.jobs.len() == 1 && a.busy
+        assert a.jobs.len() == 1 && a.waits(a.disk.trees[0])
         a.take(.Checked { node: a.disk.trees[0], review: review_tree(path) })
-        assert !a.busy
+        assert !a.waits(a.disk.trees[0])
         assert a.reviews.get_view(a.disk.trees[0]) is .Some(checked) && checked.verdict.text() == "Keep · Local changes or untracked files"
-        a.act(.Trees(false))
+        a.act(.Show(.Cleanup))
         assert a.found() == cache && a.picked.is_none()
     }
 }
@@ -367,7 +367,7 @@ test "a cache cannot hide a worktree inside a cleanup action" {
     d.merge(move b)
     d.finish()
     assert d.bloat(0) == 0 && d.item_at(1).is_none()
-    d.measure(Filters { trees: true }, 0)
+    d.measure(Filters { shelf: .Worktrees }, 0)
     assert d.bloat(0) == 2_000_000 && d.item_at(2).is_some()
 }
 
@@ -506,7 +506,7 @@ test "category hover stirs one bar and preserves click filtering" {
     assert a.filters.categories == 0 && a.bars[Kind.Rust.ix()].stir == 0.0
     scene.input_with(mut a, .Down { x: 1260.0, y: 370.0 }, draw, test_action)
     scene.input_with(mut a, .Up { x: 1260.0, y: 370.0 }, draw, test_action)
-    assert a.filters.selected(.Node) && a.matches_only && a.results.len() == 1
+    assert a.filters.selects(Kind.Node.ix()) && a.matches_only && a.results.len() == 1
     for _ in 0..300u64 { let _ = a.advance(0.016) }
     assert a.bars[Kind.Node.ix()].stir == 0.0 && !a.advance(0.016)
 }
@@ -956,8 +956,11 @@ test "threads come from the database of T3 with the folders of their subagents" 
         assert run_tool("sqlite3", [file.clone(), "insert into orchestration_v2_projection_runs values ('busy', null), ('done', '2020-01-01'); insert into projection_projects values ('p', 'App', '$root/repo'), ('q', 'Home', '$root/home'); update orchestration_v2_projection_threads set project_id = 'q' where thread_id in ('direct', 'over')"]) == ""
 
         let .Ok { value: threads } = read_threads(root) else { assert false; return }
-        let d = read_disk(root)
-        let r = thread_report(d, false, threads)
+        let d = Disk.new(root, seconds_now())
+        d.threads = threads.clone()
+        d.read()
+        d.finish()
+        let r = thread_report(d, false)
         // The main checkout is for all threads of its project.
         assert r.threads.len() == 4
         for u in r.threads {
@@ -983,12 +986,162 @@ test "threads come from the database of T3 with the folders of their subagents" 
         let sum: u64 = 0
         for s in r.states { sum += s.totals.sum(.None).bytes }
         assert sum == r.totals.sum(.None).bytes
+        // A scan only gets what is below its root.
+        let near = threads_below(root, "$root/two")
+        assert near.len() == 1 && near[0].owner.id == "done" && near[0].folders == ["$root/two"]
         // Another version of T3 is no reason to call anything safe.
         assert run_tool("sqlite3", [file.clone(), "alter table orchestration_v2_projection_threads rename column deleted_at to gone_at"]) == ""
         assert read_threads(root) is .Err { .. }
         for t in tree_report(read_disk(root), false, read_threads(root)).worktrees { assert t.verdict.level != .Safe && t.threads.is_empty() }
         assert read_threads("$root/repo") is .Ok { value } && value.is_empty()
     }
+}
+
+/// `/x` with the worktrees `one` (30 MB), `two` (20 MB) and `free` (5 MB), and the folder `own`
+/// (10 MB and the worktree `inner` with 4 MB).
+priv fn with_threads(threads: Vec<Thread>) -> App {
+    let d = Disk.new("/x", 40 * 86400)
+    d.nodes[0].role = PROJECT
+    let root = named(0, [("one", 1), ("two", 2), ("free", 3), ("own", 4)], 0)
+    root.threads = threads.clone()
+    d.merge(move root)
+    for (id, megabytes, marks, day) in [(1u32, 30u64, GIT | LINKED, 1u32), (2, 20, GIT | LINKED, 39), (3, 5, GIT | LINKED, 1), (4, 10, 0, 1), (5, 4, GIT | LINKED, 1)] {
+        let kids: Vec<(str, u32)> = if id == 4 { [("inner", 5)] } else if id == 1 { [("lib", 6)] } else { [] }
+        let b = named(id, kids, marks)
+        b.listed[0].loose = megabytes * 1_000_000
+        b.listed[0].newest = day * 86400
+        d.merge(move b)
+    }
+    let a = App { place: "/x", disk: move d }
+    a.resize(1440.0, 900.0)
+    a.grew(false)
+    a
+}
+
+priv fn three_threads() -> App {
+    with_threads([thread("a", .Settled, ["/x/one", "/x/two"], []), thread("b", .Open, ["/x/two"], []), thread("c", .Settled, ["/x/own"], []), thread("gone", .Settled, ["/x/gone"], [])])
+}
+
+test "the panel lists the threads with what each one takes" {
+    let a = three_threads()
+    a.act(.Show(.Worktrees))
+    assert a.results.len() == 4 && a.found() == 59_000_000
+    a.act(.Show(.Threads))
+    // The largest first. A shared worktree is in the size of both threads, and once in the total.
+    assert a.results == [0, 1, 2] && a.found() == 64_000_000
+    let uses: view Vec<Use> = a.disk.uses
+    assert uses[0].bytes == 50_000_000 && uses[1].bytes == 20_000_000 && uses[2].bytes == 14_000_000
+    // By state it counts for the most active thread.
+    let (settled, open) = (a.disk.sums[Phase.Settled.ix()], a.disk.sums[Phase.Open.ix()])
+    assert settled.count == 2 && settled.bytes == 44_000_000 && open.count == 1 && open.bytes == 20_000_000
+    a.act(.State(.Open))
+    assert a.results == [1] && a.found() == 20_000_000 && a.disk.sums[Phase.Settled.ix()].count == 2
+    a.act(.State(.Open))
+    // Size and age are those of the whole thread, and the search knows its name and folders.
+    a.act(.Age(1))
+    assert a.results == [2]
+    a.act(.Age(0))
+    a.act(.Search("OWN c"))
+    assert a.results == [2]
+    // The first of the threads in a shared folder that is in the list stands for it.
+    assert a.disk.lead(2, .None).is_none() && a.disk.workers_of(2) == [1, 0]
+    a.act(.Search("/x/one"))
+    assert a.disk.lead(2, .None) == Option.Some(0) && a.disk.sums[Phase.Open.ix()].bytes == 0
+    a.act(.Search(""))
+    a.act(.Sort)
+    assert a.results == [2, 0, 1]
+}
+
+test "a folder counts for the threads in it or around it, not for one that works deeper" {
+    let a = with_threads([thread("a", .Settled, ["/x/own"], []), thread("b", .Open, ["/x/own/inner"], [])])
+    a.act(.Show(.Threads))
+    assert a.disk.uses[0].bytes == 14_000_000 && a.disk.uses[1].bytes == 4_000_000
+    assert a.disk.sums[Phase.Settled.ix()].bytes == 10_000_000 && a.disk.sums[Phase.Open.ix()].bytes == 4_000_000
+}
+
+test "a state shows all folders of its threads, also one that a more active thread shares" {
+    let a = with_threads([thread("a", .Archived, ["/x/two"], []), thread("b", .Settled, ["/x/two"], [])])
+    a.act(.Show(.Threads))
+    let sum = a.disk.sums[Phase.Archived.ix()]
+    assert sum.count == 1 && sum.bytes == 0 && a.found() == 20_000_000
+    a.act(.State(.Archived))
+    assert a.results == [0] && a.found() == 20_000_000 && a.trees == 1 && a.disk.lead(2, .None) == Option.Some(0)
+}
+
+test "a worktree is in line for one check, and its result ends with a folder in the Trash" {
+    let a = three_threads()
+    a.act(.Show(.Worktrees))
+    for node in [3u32, 1, 3, 1] { a.act(.Pick(node)); a.act(.CheckTree(false)) }
+    assert a.checking == [3] && a.unchecked.len() == 1
+    for node in [3u32, 1] { a.take(.Checked { node, review: Review { branch: "b", local: .Clean } }) }
+    assert a.checking.is_empty() && a.checked == 2
+    a.act(.Show(.Cleanup))
+    a.take(.Trashed { node: 6, problem: "" })
+    a.act(.Show(.Worktrees))
+    assert a.checked == 1 && !a.reviews.contains(1)
+}
+
+test "a cache that a thread works in is not for cleanup" {
+    for (folder, items) in [("/x/other", 1u64), ("/x/app/node_modules", 0), ("/x/app/node_modules/deep", 0)] {
+        let d = Disk.new("/x", 0)
+        d.nodes[0].role = PROJECT
+        let root = named(0, [("app", 1)], 0)
+        root.threads = [thread("a", .Settled, [folder.clone()], [])]
+        d.merge(move root)
+        d.merge(named(1, [("node_modules", 2)], PACKAGE))
+        d.merge(named(2, [("deep", 3)], 0))
+        d.merge(one(3, NONE, 5_000_000))
+        d.finish()
+        let n: u64 = 0
+        for it in d.items { if it.kind == .Node { n += 1 } else { assert d.workers_of(it.node) == [0] } }
+        assert n == items && d.items.len() == 1
+    }
+}
+
+test "a chosen thread shows its folders and leads back to the list" {
+    let a = three_threads()
+    a.act(.Show(.Threads))
+    a.act(.Choose(0))
+    assert a.results.len() == 2 && a.found() == 50_000_000 && !a.lists_threads()
+    a.act(.Pick(1))
+    a.act(.Up)
+    assert a.picked.is_none() && a.filters.thread == Option.Some(0u32)
+    a.act(.Up)
+    assert a.lists_threads() && a.results.len() == 3
+    // The worktree in the folder of a thread is in the list too, and in the size of the folder on the map.
+    a.act(.Choose(2))
+    assert a.results.len() == 2 && a.found() == 14_000_000
+    a.act(.Pick(5))
+    assert a.item() is .Some(it) && it.node == 5
+}
+
+test "all worktrees in the list are checked in turns" {
+    let a = three_threads()
+    a.act(.Show(.Threads))
+    a.act(.CheckAll)
+    // Not the folder without Git, and `free` belongs to no thread.
+    let .Check { asks } = a.jobs[0].clone() else { assert false; return }
+    assert a.jobs.len() == 1 && asks.len() == 3 && asks[0].path == "/x/one" && !asks[0].online
+    a.act(.Rescan)
+    assert !a.reading
+    a.jobs.clear()
+    let done = Review { branch: "b", kept_by: ["b"], thread_state: .Some(.Settled), local: .Clean, remote: .Nowhere, home: "/x/main/.git" }
+    for k in asks { a.take(.Checked { node: k.node, review: Review { thread_state: .Some(if k.node == 2 { .Open } else { .Settled }), ..done.clone() } }) }
+    assert a.checking.is_empty() && a.jobs.is_empty()
+    assert a.trees == 3 && a.checked == 3
+    assert a.safe.count == 2 && a.safe.bytes == 34_000_000 && a.thread_safe.get(0)? == 30_000_000 && a.thread_safe.get(2)? == 4_000_000
+    // What was not checked is not called unsafe.
+    a.act(.Show(.Worktrees))
+    assert a.trees == 4 && a.checked == 3
+    // More than one job can take, stopped after the first.
+    for i in 0..40u32 { a.unchecked.push(Ask { node: 1, path: "/x/one", online: false }) }
+    a.check_next()
+    assert a.checking.len() == TOGETHER && a.unchecked.len() == 40 - TOGETHER
+    a.act(.StopChecks)
+    a.take(.Checked { node: 1, review: done.clone() })
+    assert a.checking.is_empty() && a.jobs.len() == 1
+    a.act(.Rescan)
+    assert a.reading && a.reviews.is_empty()
 }
 
 /// A settled thread with worktrees of these levels and sizes in megabytes, and a folder of its own.
@@ -1108,10 +1261,30 @@ test "a scan from another machine makes the same tree" {
     for i in 0..far.nodes.len() { let (f, l) = (far.nodes[i], local.nodes[i]); assert f.bytes == l.bytes && f.marks == l.marks && f.role == l.role && f.newest == l.newest }
 }
 
+priv fn told(list: Vec<Thread>) -> std.bytes.Bytes {
+    let threads = std.json.encode(list)
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(threads.len().to_u32())
+    out.push_str(threads)
+    out
+}
+
+test "threads from another machine have one line and full paths" {
+    for (folder, title, good) in [("/x/app", "a\nb", true), ("", "a b", false), ("app", "a b", false)] {
+        let t = thread("a", .Open, [folder.clone()], [])
+        t.owner.title = title.clone()
+        let a = Arrived { greeted: true }
+        let at: u64 = 0
+        let step = a.next(told([t]).view_of(), mut at)
+        assert if step is .Found(b) { good && b.threads[0].owner.title == "a b" } else { !good && step is .Bad }
+    }
+}
+
 /// What a machine sends for these batches, and then `tail`.
 priv fn stream(batches: Vec<Batch>, tail: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_str(greeting())
+    out.push_bytes(told([thread("a", .Open, ["/x/app"], [])]).view_of())
     for b in batches {
         let packed = sent(b)
         out.push_u32_le(packed.len().to_u32())
@@ -1130,7 +1303,7 @@ priv fn steps(data: [u8], size: u64) -> str {
     loop {
         match a.next(data[0..have], mut at) {
             .More => { if have == data.len { out.push("+"); return out }; have = std.num.min(have + size, data.len) }
-            .Found(_) => out.push("f")
+            .Found(b) => out.push(if b.threads.is_empty() { "f" } else { "t" })
             .End => { out.push("."); return out }
             .Bad => { out.push("!"); return out }
         }
@@ -1140,17 +1313,17 @@ priv fn steps(data: [u8], size: u64) -> str {
 
 test "a scan from another machine is complete only when every folder arrived" {
     let all = stream([named(0, [("app", 1)], 0), named(1, [], 0)], [0, 0, 0, 0])
-    for size in [1u64, 7, 1000] { assert steps(all.view_of(), size) == "ff." }
+    for size in [1u64, 7, 1000] { assert steps(all.view_of(), size) == "tff." }
     // The connection ends early.
-    assert steps(stream([named(0, [("app", 1)], 0)], [9, 0]).view_of(), 1000) == "f+"
+    assert steps(stream([named(0, [("app", 1)], 0)], [9, 0]).view_of(), 1000) == "tf+"
     // It says that it is complete and is not.
-    assert steps(stream([named(0, [("app", 1)], 0)], [0, 0, 0, 0]).view_of(), 1000) == "f!"
-    assert steps(stream([], [0, 0, 0, 0]).view_of(), 1000) == "!"
+    assert steps(stream([named(0, [("app", 1)], 0)], [0, 0, 0, 0]).view_of(), 1000) == "tf!"
+    assert steps(stream([], [0, 0, 0, 0]).view_of(), 1000) == "t!"
     // As many folders are listed as named, but not the same ones.
     let mixed = named(0, [("app", 1), ("a.iso", 2)], 0)
     mixed.kids[1].dir = false
-    assert steps(stream([mixed, named(2, [], 0)], [0, 0, 0, 0]).view_of(), 1000) == "f!"
-    assert steps(stream([named(0, [("app", 1)], 0), named(2, [], 0)], [0, 0, 0, 0]).view_of(), 1000) == "ff!"
+    assert steps(stream([mixed, named(2, [], 0)], [0, 0, 0, 0]).view_of(), 1000) == "tf!"
+    assert steps(stream([named(0, [("app", 1)], 0), named(2, [], 0)], [0, 0, 0, 0]).view_of(), 1000) == "tff!"
     // A login script.
     assert steps(std.bytes.of_str("Welcome to dev-1, the server\n").view_of(), 1000) == "!"
 }
@@ -1187,12 +1360,14 @@ test "nothing on another machine can be moved or opened" {
     a.act(.Reveal)
     assert !a.armed && a.jobs.is_empty() && a.bulk.nodes.is_empty()
     a.disk.items.push(Item { node: 1, kind: .Tree })
+    a.disk.nodes[1].marks = LINKED
     a.disk.sort()
-    a.act(.Trees(true))
+    a.act(.Show(.Worktrees))
     a.act(.Pick(1))
     assert a.item() is .Some(it) && it.kind == .Tree
     a.act(.CheckTree(true))
-    assert !a.busy && a.jobs.is_empty()
+    a.act(.CheckAll)
+    assert a.jobs.is_empty()
     // Another scan reads the same machine, and forgets why the last one ended.
     a.disk.merge(Batch { lost: "The connection ended", ..Batch.new() })
     assert a.disk.lost != ""

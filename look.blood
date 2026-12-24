@@ -100,7 +100,7 @@ priv fn crumbs(a: App, mut v: ui.View<Msg>, w: f32) {
             v.button_box("flat", "Flat", .Fixed(52.0), .Fixed(26.0), control(mut v, !a.flow.open), .ThreeD(false))
             v.button_box("flow", "3D", .Fixed(60.0), .Fixed(26.0), control(mut v, a.flow.open), .ThreeD(true))
         }
-        if !a.busy { v.button_box("scan", "Rescan", .Fixed(72.0), .Fixed(26.0), control(mut v, false), .Rescan) }
+        if !a.busy && a.checking.is_empty() { v.button_box("scan", "Rescan", .Fixed(72.0), .Fixed(26.0), control(mut v, false), .Rescan) }
     }
     v.row("tools", ui.Box { w: .Fixed(w), h: .Fixed(48.0), align: .Center, gap: 10.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
         if a.reading {
@@ -112,7 +112,7 @@ priv fn crumbs(a: App, mut v: ui.View<Msg>, w: f32) {
             bg: .Some(ink(SOLID, 1.0)), border_w: 1.0, border: .Some(ink(if a.filters.query == "" { 0x392c2e } else { 0x98515a }, 1.0))
             radius: 8.0, pad: ui.Insets.xy(11.0, 6.0), caret_ink: .Some(ink(0xff988a, 1.0))
         })
-        v.field("query", if a.filters.trees { "Search worktree paths" } else if w < 600.0 { "Search paths or types" } else { "Search cleanup paths or categories" }, a.filters.query, ui.FieldSpec { w: .Fixed(std.num.min(w - 287.0, 372.0)), h: .Fixed(32.0), style: search }) { move text => .Search(move text) }
+        v.field("query", if a.filters.shelf == .Worktrees { "Search worktree paths" } else if a.filters.shelf == .Threads { "Search threads, projects or paths" } else if w < 600.0 { "Search paths or types" } else { "Search cleanup paths or categories" }, a.filters.query, ui.FieldSpec { w: .Fixed(std.num.min(w - 287.0, 372.0)), h: .Fixed(32.0), style: search }) { move text => .Search(move text) }
         if a.filters.active() || a.matches_only {
             v.button_box("reset", "Reset", .Fixed(58.0), .Fixed(30.0), control(mut v, false), .ResetFilters)
         }
@@ -239,9 +239,10 @@ priv fn label(a: App, mut v: ui.View<Msg>, c: Cell, r: ui.Rect, alpha: f32) {
             let inset: f32 = 14.0
             let room = r.w - 2.0 * inset
             let y = r.y + r.h - (if r.w > 260.0 && r.h > 150.0 { 100.0 } else { 85.0 })
-            let text = fit(mut v, title(a.disk, item), room, name, .Middle)
+            let who = a.thread_at(c.node)
+            let text = fit(mut v, if who is .Some(t) { a.disk.threads[t].owner.title.clone() } else { title(a.disk, item) }, room, name, .Middle)
             let age = if a.reading { "" } else { "  ·  ${age_text(item.age_days(a.disk.now))}" }
-            let detail = if item.kind == .Tree { "Git worktree" } else { a.disk.name(c.node) }
+            let detail = if who is .Some(t) { a.disk.threads[t].owner.state.title() } else if item.kind == .Tree { a.disk.label(item) } else { a.disk.name(c.node) }
             let sub = fit(mut v, "$detail$age", room, meta, .Middle)
             let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(r.x + inset, y, room, 20.0), color: ink(BONE, alpha), font: name })
             let _ = v.paint_text(sub, ui.PaintText { at: ui.Rect.new(r.x + inset, y + 20.0, room, 18.0), color: ink(BONE, alpha * 0.80), font: meta })
@@ -259,7 +260,7 @@ priv fn label(a: App, mut v: ui.View<Msg>, c: Cell, r: ui.Rect, alpha: f32) {
     let wide = v.measure_text(bytes, small)
     let room = r.x + r.w - left - 7.0
     let side = c.group && room > wide + 60.0
-    let name = if c.node == REST { if a.matches_only { "other matches" } else { "small files" } } else { chain_name(a.disk, c) }
+    let name = if c.node == REST { if a.matches_only { "other matches" } else { "small files" } } else { a.cell_name(c) }
     let text = fit(mut v, name, if side { room - wide - 10.0 } else { room }, f, .Middle)
     if text == "" || c.node == REST && text != name { return }
     let bright: f32 = if c.node == REST { 0.38 } else if c.group { if outer { 0.92 } else { 0.62 } } else if c.level > 0.5 { 1.0 } else { 0.74 }
@@ -268,6 +269,8 @@ priv fn label(a: App, mut v: ui.View<Msg>, c: Cell, r: ui.Rect, alpha: f32) {
     if side { let _ = v.paint_text(bytes, ui.PaintText { at: ui.Rect.new(r.x + r.w - 8.0 - wide, top + 0.5, wide + 2.0, line), color: ink(BONE, alpha * bright * 0.62), font: small }) }
     else if !c.group && top + 2.0 * line < r.y + r.h && room > wide { let _ = v.paint_text(bytes, ui.PaintText { at: ui.Rect.new(left, top + line, room + 6.0, line), color: ink(BONE, alpha * bright * 0.84), font: small }) }
 }
+
+priv fn App.cell_name(a: App, c: Cell) -> str { if a.thread_at(c.node) is .Some(t) { a.disk.threads[t].owner.title.clone() } else { chain_name(a.disk, c) } }
 
 /// The names of the folders a cell stands for, joined.
 priv fn chain_name(d: Disk, c: Cell) -> str {
@@ -296,7 +299,8 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
         }
         let right = if a.reading { "" } else { "${count_text(a.disk.files)} files in ${fixed(a.took.to_f64(), 1)} s" }
         // Describe the same target that a click opens.
-        if a.filters.trees { left = "Worktree sizes include source files. Review each one." }
+        if a.filters.shelf == .Worktrees { left = "Worktree sizes include source files. Review each one." }
+        else if a.filters.shelf == .Threads { left = "Area shows the folders that threads work in" }
         else if a.matches_only { left = "Area shows matching folder sizes" }
         else if a.filters.active() { left = "Red shows matches in the full folder" }
         if a.mouse is .Some(at) {
@@ -305,7 +309,7 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
                 if node != REST {
                     left = path_text(a, node)
                     let bad = a.disk.bloat(node)
-                    right = if a.disk.item_at(node) is .Some(ix) { "${size_text(a.disk.bytes(node))} ${a.disk.items[ix].kind.label()}" }
+                    right = if a.disk.item_at(node) is .Some(ix) { "${size_text(a.disk.bytes(node))} ${a.disk.label(a.disk.items[ix])}" }
                         else if bad > 0 { "${size_text(bad)} of ${size_text(a.disk.bytes(node))} to review" } else { size_text(a.disk.bytes(node)) }
                 }
             }
@@ -326,8 +330,8 @@ priv fn panel(a: App, mut v: ui.View<Msg>) {
     let inner = PANEL_W - 44.0
     v.col("panel", ui.Box { w: .Fixed(PANEL_W), h: .Fill, pad: ui.Insets { left: 22.0, top: 18.0, right: 22.0, bottom: 18.0 } }) { mut v =>
         let d: view Disk = a.disk
-        let unit = if a.filters.trees { if a.results.len() == 1 { "worktree" } else { "worktrees" } } else if a.results.len() == 1 { "folder" } else { "folders" }
-        let lead = if a.reading { "Reading ${count_text(d.files)} files" } else { "${count_text(a.results.len())} $unit to review" }
+        let unit = if a.lists_threads() { "thread" } else if a.filters.shelf == .Worktrees { "worktree" } else { "folder" }
+        let lead = if a.reading { "Reading ${count_text(d.files)} files" } else { "${count_text(a.results.len())} $unit${if a.results.len() == 1 { "" } else { "s" }} to review" }
         let drop: f32 = if a.h < 720.0 { 69.0 } else { 88.0 }
         v.row("summary", ui.Box { w: .Fixed(inner), align: .Center }) { mut v =>
             v.col("numbers", ui.Box { w: .Fixed(inner - drop) }) { mut v =>
@@ -349,19 +353,25 @@ priv fn panel(a: App, mut v: ui.View<Msg>) {
         }
         if a.bulk.review { bulk_review(a, mut v, inner); return }
         v.row("source", ui.Box { w: .Fixed(inner), gap: 5.0, h: .Fixed(28.0) }) { mut v =>
-            let half = (inner - 5.0) * 0.5
-            v.button_box("cleanup", "Cleanup", .Fixed(half), .Fixed(28.0), control(mut v, !a.filters.trees), .Trees(false))
-            v.button_box("trees", "Worktrees  ${count_text(d.trees.len())}", .Fixed(half), .Fixed(28.0), control(mut v, a.filters.trees), .Trees(true))
+            // Only a machine with T3 Code has the third one. The counts then have no room.
+            let third = !d.workers.is_empty()
+            let each = if third { (inner - 10.0) / 3.0 } else { (inner - 5.0) * 0.5 }
+            v.button_box("cleanup", "Cleanup", .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Cleanup), .Show(.Cleanup))
+            v.button_box("trees", if third { "Worktrees" } else { "Worktrees  ${count_text(d.trees.len())}" }, .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Worktrees), .Show(.Worktrees))
+            if third { v.button_box("threads", "Threads", .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Threads), .Show(.Threads)) }
         }
         v.spacer("sourceGap", .Fill, .Fixed(10.0))
-        range_filter(mut v, "Minimum size", inner, SIZE_LABELS, a.filters.size, true)
-        range_filter(mut v, "Unchanged for at least", inner, AGE_LABELS, a.filters.age, false)
-        if a.filters.trees { tree_panel(a, mut v, inner) } else { categories(a, d, mut v, inner) }
+        // What Git says about a worktree and its card need this room in a low window.
+        if a.h >= 720.0 || a.picked.is_none() || a.filters.shelf == .Cleanup {
+            range_filter(mut v, "Minimum size", inner, SIZE_LABELS, a.filters.size, true)
+            range_filter(mut v, "Unchanged for at least", inner, AGE_LABELS, a.filters.age, false)
+        }
+        if a.filters.shelf == .Cleanup { categories(a, d, mut v, inner) } else if a.lists_threads() && a.picked.is_none() { categories(a, d, mut v, inner); v.spacer("checkGap", .Fill, .Fixed(8.0)); check_row(a, mut v, inner) } else { tree_panel(a, mut v, inner) }
         v.space()
         if a.picked is .Some(node) { card(a, d, node, mut v, inner) }
-        else if a.flow.open && !a.review && !a.filters.trees { file_list(a, mut v, inner) }
+        else if a.flow.open && !a.review && a.filters.shelf == .Cleanup { file_list(a, mut v, inner) }
         else {
-            if a.flow.open && !a.filters.trees {
+            if a.flow.open && a.filters.shelf == .Cleanup {
                 v.button_box("files", "Largest files", .Fixed(inner), .Fixed(24.0), control(mut v, false), .ReviewList)
                 v.spacer("listGap", .Fill, .Fixed(8.0))
             }
@@ -374,19 +384,34 @@ priv fn tree_panel(a: App, mut v: ui.View<Msg>, w: f32) {
     let line = font(mut v, 12.5, ui.FACE_MEDIUM, 0.78)
     v.col("git", ui.Box { w: .Fixed(w), gap: 4.0 }) { mut v =>
         let .Some(it) = a.item() else {
-            v.text("help", if a.results.is_empty() { "No linked worktrees here" } else { "Select a worktree to check its branch." }, line)
-            v.text("caution", "Sizes include source files and caches.", line)
+            if a.filters.thread is .Some(only) {
+                let t: view Thread = a.disk.threads[only.to_u64()]
+                v.button_box("threads", "‹ All threads", .Fixed(104.0), .Fixed(25.0), control(mut v, false), .Show(.Threads))
+                v.spacer("titleGap", .Fill, .Fixed(4.0))
+                v.text("title", fit(mut v, t.owner.title, w, ui.Font.sized(14.0, ui.FACE_SEMIBOLD), .Middle), font(mut v, 14.0, ui.FACE_SEMIBOLD, 1.0))
+                v.text("state", fit(mut v, t.owner.about(), w, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), line)
+            } else {
+                v.text("help", if a.results.is_empty() { "No linked worktrees here" } else { "Select a worktree to check its branch." }, line)
+                v.text("caution", "Sizes include source files and caches.", line)
+            }
+            check_row(a, mut v, w)
             return
         }
         if it.kind != .Tree { return }
+        if !a.disk.is_linked(it.node) {
+            v.text("verdict", "Keep · Not a Git worktree", font(mut v, 14.0, ui.FACE_SEMIBOLD, 1.0))
+            v.text("own", "Its files can be nowhere else.", line)
+            return
+        }
         if a.disk.is_remote() {
             for (key, text) in [("there", "Run `leech worktrees` to check it, on"), ("host", a.disk.host.clone())] { v.text(key, fit(mut v, text, w, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), line) }
             return
         }
-        if a.checking == Option.Some(it.node) { v.text("checking", "Checking worktree…", line); return }
+        if a.waits(it.node) { v.text("checking", "Checking worktree…", line); return }
         if a.reviews.get_view(it.node) is .Some(checked) {
             let r: view Review = checked.review
-            v.text("verdict", fit(mut v, checked.verdict.text(), w, ui.Font.sized(14.0, ui.FACE_SEMIBOLD), .Middle), font(mut v, 14.0, ui.FACE_SEMIBOLD, 1.0))
+            v.text("verdict", checked.verdict.level.title(), font(mut v, 14.0, ui.FACE_SEMIBOLD, 1.0))
+            v.text_box("reason", checked.verdict.reason, .Fixed(w), .Hug, line)
             v.text("branch", fit(mut v, r.branch_text(), w, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), line)
             v.text("local", r.local.text(), line)
             v.text("remote", r.remote_text(), line)
@@ -404,21 +429,34 @@ priv fn tree_panel(a: App, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
+/// Checks every worktree in the list, says how far that is, and then what is safe.
+priv fn check_row(a: App, mut v: ui.View<Msg>, w: f32) {
+    if a.trees == 0 { return }
+    v.row("checkAll", ui.Box { w: .Fixed(w), h: .Fixed(27.0), align: .Center }) { mut v =>
+        let left = a.checking.len() + a.unchecked.len()
+        if left == 0 && a.checked == 0 { v.button_box("all", "Check all with Git", .Fixed(w), .Fixed(27.0), control(mut v, false), .CheckAll); return }
+        let size = size_text(a.safe.bytes)
+        v.text("safe", if left > 0 { "${count_text(left)} to check  ·  $size safe" } else if a.checked < a.trees { "${count_text(a.checked)} of ${count_text(a.trees)}  ·  $size safe" } else if a.safe.count == 0 { "Nothing is safe to delete" } else { "${count_text(a.safe.count)} safe to delete  ·  $size" }, font(mut v, 12.5, ui.FACE_SEMIBOLD, 0.95))
+        v.space()
+        if left > 0 { if !a.unchecked.is_empty() { v.button_box("stop", "Stop", .Fixed(52.0), .Fixed(25.0), control(mut v, false), .StopChecks) } }
+        else { v.button_box("again", if a.checked < a.trees { "Check all" } else { "Check again" }, .Fixed(88.0), .Fixed(25.0), control(mut v, false), .CheckAll) }
+    }
+}
+
 priv fn categories(a: App, d: Disk, mut v: ui.View<Msg>, inner: f32) {
     v.row("filters", ui.Box { h: .Fixed(22.0), align: .Center }) { mut v =>
-        v.text("header", "Categories", font(mut v, 12.0, ui.FACE_SEMIBOLD, 0.84))
+        v.text("header", if a.lists_threads() { "Threads" } else { "Categories" }, font(mut v, 12.0, ui.FACE_SEMIBOLD, 0.84))
         v.space()
-        let selected = a.filters.categories
         let n: u64 = 0
-        for k in KINDS { if (selected & k.bit()) != 0 { n += 1 } }
+        for row in 0..KIND_COUNT { if a.filters.selects(row) { n += 1 } }
         v.text("hint", if n == 0 { "Select one or more" } else { "$n selected" }, font(mut v, 11.5, ui.FACE_MEDIUM, 0.6))
     }
-    let count = kinds_of(a, d).len()
+    let count = rows_of(a, d).len()
     let rows = std.num.min(count, kind_room(a))
     if count > rows {
         v.scroll("categories", ui.Box { w: .Fixed(inner), h: .Fixed(rows.to_f32() * 33.0 - 4.0) }) { mut v => kinds(a, d, mut v, inner) }
         v.spacer("scrollGap", .Fill, .Fixed(6.0))
-        v.text("hint", "Scroll for all $count categories", font(mut v, 11.5, ui.FACE_REGULAR, 0.64))
+        v.text("hint", "Scroll for all $count", font(mut v, 11.5, ui.FACE_REGULAR, 0.64))
     } else { kinds(a, d, mut v, inner) }
 }
 
@@ -456,33 +494,35 @@ priv fn range_filter(mut v: ui.View<Msg>, key: str, w: f32, labels: [str; 5], se
     }
 }
 
-/// The kinds that were found, largest first.
-priv fn kinds_of(a: App, d: Disk) -> Vec<Kind> {
-    let order: Vec<Kind> = []
-    for k in KINDS { if d.sums[k.ix()].bytes > 0 || a.filters.selected(k) { order.push(k) } }
-    order.sort_by { (x: Kind, y: Kind) -> Ordering => d.sums[y.ix()].bytes.cmp(d.sums[x.ix()].bytes) }
+/// The kinds that were found, or the states of the threads, largest first.
+priv fn rows_of(a: App, d: Disk) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for row in 0..KIND_COUNT { if d.sums[row].bytes > 0 || d.sums[row].count > 0 || a.filters.selects(row) { order.push(row) } }
+    order.sort_by { (x: u64, y: u64) -> Ordering => d.sums[y].bytes.cmp(d.sums[x].bytes) }
     order
 }
 
 /// How many kinds fit above the list or the card.
-priv fn kind_room(a: App) -> u64 { std.num.max((a.h - (if a.flow.open { 465.0 } else { 431.0 }) - (if a.picked.is_some() { 210.0 } else { 38.0 + a.page_size().to_f32() * 36.0 })) / 33.0, 1.0).to_u64() }
+priv fn kind_room(a: App) -> u64 { std.num.max((a.h - (if a.filters.shelf == .Threads { 466.0 } else if a.flow.open { 465.0 } else { 431.0 }) - (if a.picked.is_some() { 210.0 } else { 38.0 + a.page_size().to_f32() * 36.0 })) / 33.0, 1.0).to_u64() }
 
 /// One row per kind. The red behind the row is its share of the largest kind.
 priv fn kinds(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
-    let order = kinds_of(a, d)
+    let order = rows_of(a, d)
     if order.is_empty() { if !a.reading { v.text("none", "No matching folders here.", font(mut v, 13.0, ui.FACE_REGULAR, 0.62)) }; return }
-    let most = std.num.max(d.sums[order[0].ix()].bytes, 1u64).to_f64()
+    let most = std.num.max(d.sums[order[0]].bytes, 1u64).to_f64()
+    let threads = a.filters.shelf == .Threads
     v.col("kinds", ui.Box { gap: 4.0 }) { mut v =>
         for i in 0..order.len() {
-            let k = order[i]
-            let sum = d.sums[k.ix()]
-            let on = a.filters.selected(k)
+            let row = order[i]
+            let sum = d.sums[row]
+            let on = a.filters.selects(row)
+            let name = if threads { PHASES[row].title() } else { KINDS[row].label() }
             let dim: f32 = if a.filters.categories != 0 && !on { 0.65 } else { 1.0 }
             let s = v.style(ui.Style { radius: 7.0, clip_children: true, bg: .Some(ink(SOLID, 1.0)), hover_bg: .Some(ink(LIFTED, 1.0)), border_w: 1.0, border: .Some(ink(BONE, if on { 0.8 } else { 0.0 })) })
-            v.stack(k.label(), ui.Box { w: .Fixed(w), h: .Fixed(29.0), style: s }) { mut v =>
-                v.on_click(.Category(k))
+            v.stack(name, ui.Box { w: .Fixed(w), h: .Fixed(29.0), style: s }) { mut v =>
+                v.on_click(if threads { .State(PHASES[row]) } else { .Category(KINDS[row]) })
                 if a.flow.enabled {
-                    let _ = v.paint_rect(category_mark(a.bars[k.ix()], k, w, dim, a.time))
+                    let _ = v.paint_rect(category_mark(a.bars[row], row, w, dim, a.time))
                 } else {
                     let width: f32 = if sum.bytes == 0 { 0.0 } else { std.num.max(w * (sum.bytes.to_f64() / most).to_f32(), 3.0) }
                     let red = ui.Gradient { from: ink(0x5a0714, dim), to: ink(0xb81128, dim), vertical: false }
@@ -490,7 +530,7 @@ priv fn kinds(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
                     v.spring_size()
                 }
                 v.row("text", ui.Box { h: .Fill, align: .Center, gap: 7.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                    v.text("name", if on { "✓  ${k.label()}" } else { k.label() }, font(mut v, 13.0, ui.FACE_MEDIUM, 0.96 * dim))
+                    v.text("name", if on { "✓  $name" } else { name }, font(mut v, 13.0, ui.FACE_MEDIUM, 0.96 * dim))
                     v.text("n", count_text(sum.count), font(mut v, 11.0, ui.FACE_REGULAR, 0.70 * dim))
                     v.space()
                     v.text("size", size_text(sum.bytes), font(mut v, 13.0, ui.FACE_MEDIUM, 0.96 * dim))
@@ -499,7 +539,7 @@ priv fn kinds(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
             if a.flow.enabled {
                 v.on_input() { move e =>
                     match e.kind {
-                        .Move => .Send(.StirCategory { kind: k, x: e.x / w })
+                        .Move => .Send(.StirRow { row, x: e.x / w })
                         _ => .Pass
                     }
                 }
@@ -567,7 +607,7 @@ priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
         if a.note != "" { v.text("note", a.note, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8)); v.spacer("ns", .Fill, .Fixed(10.0)) }
         let n = a.results.len()
         if n == 0 { return }
-        if !a.filters.trees && a.note == "" {
+        if a.filters.shelf == .Cleanup && a.note == "" {
             v.row("selection", ui.Box { w: .Fixed(w), h: .Fixed(28.0), align: .Center, gap: 6.0 }) { mut v =>
                 if a.bulk.nodes.is_empty() {
                     v.text("help", if std.os.target_os() == 2 { "Select a folder to review in File Explorer" } else if d.is_remote() { "Read only · select a folder to inspect it" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
@@ -592,8 +632,14 @@ priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
         }
         for pos in start..end {
             let ix = a.results[pos].to_u64()
+            if a.lists_threads() {
+                let o: view Owner = d.threads[ix].owner
+                let safe = a.thread_safe.get(ix.to_u32()) ?? 0
+                let last = if safe > 0 { "${size_text(safe)} safe" } else { age_text(days_since(d.uses[ix].touched, d.now)) }
+                v.row_ix(ix, ui.Box { w: .Fixed(w), h: .Fixed(35.0) }) { mut v => entry(mut v, "thread$ix", w, o.title, "${o.about()}  ·  $last", d.uses[ix].bytes, .Choose(ix.to_u32())) }
+                continue
+            }
             let it = d.items[ix]
-            let bytes = d.bytes(it.node)
             let can = d.can_trash(it.node)
             let room = if can { w - 28.0 } else { w }
             v.row_ix(ix, ui.Box { w: .Fixed(w), h: .Fixed(35.0), align: .Center, gap: 8.0 }) { mut v =>
@@ -602,21 +648,33 @@ priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
                     let box = v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(ink(if checked { FRESH } else { 0x726065 }, 1.0)), bg: .Some(ink(if checked { FRESH } else { SOLID }, 1.0)), hover_bg: .Some(ink(if checked { 0xf02a43 } else { 0x523037 }, 1.0)), color: .Some(ink(BONE, 1.0)), font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), text_trim: .Cap, pad: ui.Insets.zero() })
                     v.button_box("select", if checked { "✓" } else { "" }, .Fixed(20.0), .Fixed(20.0), box, .ToggleFolder(it.node))
                 }
-                v.row("entry$ix", ui.Box { w: .Fixed(room), h: .Fixed(35.0), align: .Center, gap: 8.0, style: v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(LIFTED, 1.0)) }) }) { mut v =>
-                    v.on_click(if can && !a.bulk.nodes.is_empty() { .ToggleFolder(it.node) } else { .Pick(it.node) })
-                    v.col("summary", ui.Box { w: .Fixed(room - 83.0) }) { mut v =>
-                        let name = fit(mut v, title(d, it), room - 84.0, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle)
-                        let status = if it.kind == .Tree && a.reviews.get_view(it.node) is .Some(checked) { checked.verdict.text() } else { "${it.kind.label()}  ·  ${age_text(it.age_days(d.now))}" }
-                        let detail = fit(mut v, status, room - 84.0, ui.Font.sized(11.0, ui.FACE_REGULAR), .Middle)
-                        v.text("name", name, font(mut v, 12.5, ui.FACE_MEDIUM, 0.96))
-                        v.text("own", detail, font(mut v, 11.0, ui.FACE_REGULAR, 0.64))
-                    }
-                    v.space()
-                    v.text("size", size_text(bytes), font(mut v, 12.5, ui.FACE_MEDIUM, 0.72))
-                }
+                let known: Option<Verdict> = if a.reviews.get_view(it.node) is .Some(checked) { .Some(checked.verdict.clone()) } else { .None }
+                let status = if known is .Some(verdict) && verdict.level != .Safe { verdict.text() } else { "${if known.is_some() { Level.Safe.title() } else { d.label(it) }}  ·  ${age_text(it.age_days(d.now))}" }
+                entry(mut v, "entry$ix", room, title(d, it), status, d.size_of(it), if can && !a.bulk.nodes.is_empty() { .ToggleFolder(it.node) } else { .Pick(it.node) })
             }
         }
     }
+}
+
+/// A row of the list: a name with something about it, and a size.
+priv fn entry(mut v: ui.View<Msg>, key: str, w: f32, name: str, about: str, bytes: u64, move msg: Msg) {
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(35.0), align: .Center, gap: 8.0, style: v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(LIFTED, 1.0)) }) }) { mut v =>
+        v.on_click(move msg)
+        v.col("summary", ui.Box { w: .Fixed(w - 83.0) }) { mut v =>
+            v.text("name", fit(mut v, name, w - 84.0, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), font(mut v, 12.5, ui.FACE_MEDIUM, 0.96))
+            v.text("own", fit(mut v, about, w - 84.0, ui.Font.sized(11.0, ui.FACE_REGULAR), .Middle), font(mut v, 11.0, ui.FACE_REGULAR, 0.64))
+        }
+        v.space()
+        v.text("size", size_text(bytes), font(mut v, 12.5, ui.FACE_MEDIUM, 0.72))
+    }
+}
+
+/// What kind of folder an item is, for people.
+priv fn Disk.label(d: Disk, it: Item) -> str { if it.kind == .Tree && !d.is_linked(it.node) { "Thread folder" } else if it.kind == .Tree { "Git worktree" } else { it.kind.label() } }
+
+/// The thread that a cell of the map stands for, while the map shows those of several threads.
+priv fn App.thread_at(a: App, node: u32) -> Option<u64> {
+    if !a.lists_threads() || a.disk.item_at(node).is_none() { .None } else { a.disk.lead(node, .None) }
 }
 
 priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
@@ -625,7 +683,7 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
     v.col("card", ui.Box { w: .Fixed(w), style: s, gap: 3.0 }) { mut v =>
         let plain = v.style(ui.Style { radius: 8.0, font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), text_trim: .Cap, pad: ui.Insets.xy(2.0, 4.0), color: .Some(ink(BONE, 0.92)), bg: .Some(ink(0x332a2c, 1.0)), hover_bg: .Some(ink(0x453a3c, 1.0)) })
         let item = a.item()
-        let kind = if item is .Some(it) { it.kind.label() } else { "One large file" }
+        let kind = if item is .Some(it) { d.label(it) } else { "One large file" }
         let name = if item is .Some(it) { title(d, it) } else { d.name(node) }
         v.row("title", ui.Box { w: .Fixed(w - 34.0), align: .Center }) { mut v =>
             v.text("kind", kind, font(mut v, 12.0, ui.FACE_MEDIUM, 0.72))
@@ -639,9 +697,15 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
         v.text("name", fit(mut v, name, w - 36.0, bold, .Middle), font(mut v, 15.0, ui.FACE_SEMIBOLD, 1.0))
         let path = fit(mut v, path_text(a, node), w - 38.0, ui.Font.sized(11.5, ui.FACE_REGULAR), .Front)
         v.text("where", path, font(mut v, 11.5, ui.FACE_REGULAR, 0.68))
-        v.text("size", size_text(d.bytes(node)), font(mut v, 32.0, SERIF, 1.0))
+        v.text("size", size_text(if item is .Some(it) { d.size_of(it) } else { d.bytes(node) }), font(mut v, 32.0, SERIF, 1.0))
         if item is .Some(it) {
             if !a.reading && it.kind != .Tree { v.text("age", "Last change ${age_text(it.age_days(d.now))}", font(mut v, 12.5, ui.FACE_REGULAR, 0.72)) }
+            let all = d.workers_of(node)
+            if !all.is_empty() {
+                let o: view Owner = d.threads[all[0]].owner
+                let who = fit(mut v, "${o.state.title()} thread${if all.len() > 1 { " and ${all.len() - 1} more" } else { "" }}: ${o.title}", w - 36.0, ui.Font.sized(12.5, ui.FACE_REGULAR), .Middle)
+                v.text("who", who, font(mut v, 12.5, ui.FACE_REGULAR, 0.9))
+            }
             v.text("back", if it.kind == .Tree { "Review only · no files will move" } else if d.bloat(node) == 0 { "Outside the current filters" } else { it.kind.remedy() }, font(mut v, 12.5, ui.FACE_REGULAR, 0.72))
         } else { v.text("back", "Leech cannot tell if you need it", font(mut v, 12.5, ui.FACE_REGULAR, 0.72)) }
         v.spacer("gap", .Fill, .Fixed(if a.h < 695.0 { 6.0 } else { 12.0 }))
@@ -793,7 +857,7 @@ priv fn cutaway(a: App, mut v: ui.View<Msg>, full: ui.Rect) {
             x = std.num.clamp(x, cx - w * 0.5, cx + w * 0.5 - width)
             let top = cy - height * 0.5
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, top, width, height), radius: 5.0, fill: ink(if layer.branch == c.top { 0x28030b } else { BG }, 0.91) })
-            flow_text(mut v, if c.node == REST { "Small files" } else { chain_name(a.disk, c) }, x + 7.0, top + 3.0, width - 14.0, if tall { 14.0 } else { 11.0 }, BONE)
+            flow_text(mut v, if c.node == REST { "Small files" } else { a.cell_name(c) }, x + 7.0, top + 3.0, width - 14.0, if tall { 14.0 } else { 11.0 }, BONE)
             if tall { flow_text(mut v, size_text(c.bytes), x + 7.0, top + 23.0, width - 14.0, 12.0, 0xffc9c4) }
         }
     }

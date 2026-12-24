@@ -3,7 +3,7 @@
 namespace leech
 
 /// Goes up when either side would misread the other.
-priv const PROTOCOL: u64 = 1
+priv const PROTOCOL: u64 = 2
 /// Comes before a scan, so that text from a login script is not taken for one.
 priv fn greeting() -> str { "leech scan $PROTOCOL\n" }
 
@@ -43,7 +43,7 @@ priv fn ssh_problem(host: str, stderr: str) -> str {
 }
 
 /// `leech agent machine|scan PATH`, which `ssh` runs on the other machine.
-fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume } {
+fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume } {
     if args.len == 2 && args[0] == "scan" { return send_scan(args[1]) }
     if args.len != 2 || args[0] != "machine" { std.sys.Stdio.eprintln("leech: `leech agent` is for a Leech on another machine"); return 2 }
     let (home, typed) = (home_folder(), args[1].clone())
@@ -53,24 +53,29 @@ fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, 
     }
 }
 
-priv fn send_scan(root: str) -> u8 needs { std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder } {
+priv fn send_scan(root: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder } {
     let scan = Scan.new()
     defer (move scan).close()
     let counted = std.Set.new<(u64, u64)>()
-    let sent = send(std.bytes.of_str(greeting()).view_of())
+    let threads = std.bytes.of_str(std.json.encode(threads_below(t3_home(), root)))
+    let sent = send(std.bytes.of_str(greeting()).view_of()) && send_frame(threads.view_of())
     scope {
         let reader = fork { scan.run(root) }
         while sent {
             let .Some(b) = scan.next() else { break }
             let packed = b.packed(mut counted)
-            let size = std.bytes.Bytes.with_capacity(4)
-            size.push_u32_le(packed.len().to_u32())
-            sent = send(size.view_of()) && send(packed.view_of())
+            sent = send_frame(packed.view_of())
         }
         scan.cancel()
         reader.join_ok()
     }
     if sent && send([0, 0, 0, 0]) { 0 } else { 1 }
+}
+
+priv fn send_frame(data: [u8]) -> bool needs { std.sys.Stdio } {
+    let size = std.bytes.Bytes.with_capacity(4)
+    size.push_u32_le(data.len.to_u32())
+    send(size.view_of()) && send(data)
 }
 
 priv fn send(bytes: [u8]) -> bool needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(bytes)?; true } catch { std.sys.IoError { .. } => false } }
@@ -102,6 +107,8 @@ fn Batch.packed(b: Batch, mut counted: std.Set<(u64, u64)>) -> Vec<u8> {
 /// checked here first.
 struct Arrived {
     greeted: bool = false
+    /// Whether the threads are here, which come before the first folder.
+    told: bool = false
     /// For every node, whether its parent named it and whether it was listed. A file counts as listed.
     seen: Vec<u8> = [SEEN_NAME]
     named: u64 = 1
@@ -119,8 +126,8 @@ priv const SEEN_LIST: u8 = 2
 priv const AHEAD: u64 = 1 << 23
 priv const MOST_BYTES: u64 = 1 << 60
 
-/// Reads the next frame of `data` from `at` on, and moves `at` behind it. A frame is the length of a
-/// packed batch in four bytes, and the batch. A length of zero says that the scan is complete. A
+/// Reads the next frame of `data` from `at` on, and moves `at` behind it. A frame is a length in four
+/// bytes, and then the threads as JSON or, in every later one, a packed batch. A length of zero says that the scan is complete. A
 /// folder can hold any number of others, so no length is too large. Only data that arrived takes up
 /// memory.
 fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
@@ -137,6 +144,13 @@ fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
     if data.len - at - 4 < size { return .More }
     let from = at + 4
     at = from + size
+    if !a.told {
+        a.told = true
+        let threads = try { std.json.decode<Vec<Thread>>(std.text.from_utf8_lossy(data[from..at]))? } catch { std.json.Bad { .. } => return .Bad }
+        for t in threads { for f in t.folders { if !f.starts_with("/") { return .Bad } } }
+        for t in mut threads { t.owner.title = one_line(t.owner.title); t.owner.project = one_line(t.owner.project) }
+        return .Found(Batch { threads, ..Batch.new() })
+    }
     if a.take(data[from..at]) is .Some(b) { .Found(move b) } else { .Bad }
 }
 
@@ -183,9 +197,14 @@ priv fn Arrived.mark(mut a: Arrived, id: u32, seen: u8) -> bool {
 }
 
 /// Scans `root`, here or on `host`, and returns when all of it is in the channel. When the
-/// connection fails, the last batch says why.
-pub fn Scan.read_from(s: Scan, host: str, root: str) needs { std.tasks.Tasks, std.os.Libc, Folder, std.sys.Fs, std.sys.Process } {
-    if host == "" { s.run(root); return }
+/// connection fails, the last batch says why. `t3` is where T3 Code is on this machine, or nothing to
+/// leave out its threads.
+pub fn Scan.read_from(s: Scan, host: str, root: str, t3: str) needs { std.tasks.Tasks, std.os.Libc, Folder, std.sys.Fs, std.sys.Process } {
+    if host == "" {
+        if t3 != "" { let _ = s.found.send(Batch { threads: threads_below(t3, root), ..Batch.new() }) }
+        s.run(root)
+        return
+    }
     let lost = s.follow(host, root)
     if lost != "" { let _ = s.found.send(Batch { lost, ..Batch.new() }) }
     s.found.close()

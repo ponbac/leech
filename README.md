@@ -54,6 +54,10 @@ Leech draws the disk as it scans. Larger tiles use more space. Red shows folders
 
 Worktrees and individual large files are for inspection only. Run Git checks only on repositories you trust. Local checks use cached remote information. The optional GitHub check uses an authenticated `gh` CLI to look up the commit and pull requests on GitHub. Leech does not fetch, push or remove worktrees.
 
+**Check all with Git** checks every worktree in the list without GitHub, the largest first, and adds up what is safe to delete. It gives the same levels as `leech worktrees`, which also prints the commands.
+
+On a machine with [T3 Code](#threads-of-t3-code) there is a third tab, **Threads**. It lists each thread with its state and the space of its folders, and the map shows the title of the thread on each folder. Click a state to see only its threads, or a thread to see only its folders. Search also finds titles, projects and ids.
+
 ## Command line
 
 `leech report`, `leech worktrees` and `leech threads` print what the window shows, for a terminal, a script or a coding agent. They only read: they print the command that frees the space and never run it.
@@ -106,7 +110,7 @@ ssh dev-1 mkdir -p .local/bin
 scp leech dev-1:.local/bin/leech
 ```
 
-Leech runs `ssh` without asking for anything, so the connection must work without a password prompt. The scan runs over there and only sends names, sizes and dates. This view is for looking: **Move to Trash**, **Show in Folder** and the Git checks work on this machine only. To clean up, run `leech report` on the other one.
+Leech runs `ssh` without asking for anything, so the connection must work without a password prompt. The scan runs over there and only sends names, sizes, dates and the titles and projects of T3 threads. This view is for looking: **Move to Trash**, **Show in Folder** and the Git checks work on this machine only. To clean up, run `leech report` on the other one.
 
 ## Build for Windows
 
