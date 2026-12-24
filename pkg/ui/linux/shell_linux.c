@@ -1792,6 +1792,15 @@ uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx) {
     return s && s->gpu && ui_gpu_post_next(s->gpu, fn, ctx);
 }
 
+uint32_t blood_linux_register_material(uint64_t host, uint32_t slot, const uint8_t *src, uint64_t src_len, const uint8_t *fn, uint64_t fn_len) {
+    BORROW_SHELL(s, host);
+    char name[64];
+    if (!s || !s->gpu || !src || src_len == 0u || !fn || fn_len == 0u || fn_len >= sizeof name) return 0;
+    memcpy(name, fn, (size_t)fn_len);
+    name[fn_len] = '\0';
+    return ui_gpu_register_material(s->gpu, slot, (const char *)src, src_len, name) ? slot : 0u;
+}
+
 uint64_t blood_linux_read_pixels(uint64_t host, uint8_t *dst, uint64_t dst_cap) {
     BORROW_SHELL(s, host);
     if (!s || !s->gpu) return 0uLL;
@@ -2512,6 +2521,10 @@ uint64_t blood_linux_screenshot(uint64_t host, const uint8_t *path, uint64_t pat
 
 uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx) {
     (void)host; (void)fn; (void)ctx;
+    return 0;
+}
+uint32_t blood_linux_register_material(uint64_t host, uint32_t slot, const uint8_t *src, uint64_t src_len, const uint8_t *fn, uint64_t fn_len) {
+    (void)host; (void)slot; (void)src; (void)src_len; (void)fn; (void)fn_len;
     return 0;
 }
 uint64_t blood_linux_read_pixels(uint64_t host, uint8_t *dst, uint64_t dst_cap) {

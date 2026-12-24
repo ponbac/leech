@@ -42,6 +42,9 @@ UI_LINUX_DEP_LIB("wgpu_native");
 #include "shaders_wgsl.h"
 #include "../ui_clips.h"
 
+// Custom fragment materials: QuadInst.kind == QUAD_MATERIAL_BASE + slot, as in mac/ui_abi.h.
+#define QUAD_MATERIAL_BASE 64u
+#define UI_MAX_MATERIALS   8u
 // Instances each buffer starts with; reserve_instances grows it for a larger frame.
 #define INITIAL_QUADS   4096u
 #define INITIAL_TRIS    4096u
@@ -154,6 +157,8 @@ struct UiGpu {
     StrokeInst         *strokes;
     ImageInst          *imgs;
     uint32_t            icon_run_prefix;
+    // Registered at run time; slot 0 stays empty.
+    WGPURenderPipeline  mat_pso[UI_MAX_MATERIALS + 1u];
 };
 
 static WGPUStringView sv(const char *s) {
@@ -273,19 +278,19 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
     map_wait_release(w);
 }
 
-static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend) {
+static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, WGPUShaderModule module, const char *vs, const char *fs, WGPUBlendState blend) {
     WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
     target.format = g->view_fmt;
     target.blend = &blend;
     target.writeMask = WGPUColorWriteMask_All;
     WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
-    frag.module = g->shader;
+    frag.module = module;
     frag.entryPoint = sv(fs);
     frag.targetCount = 1;
     frag.targets = &target;
     WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = pl;
-    desc.vertex.module = g->shader;
+    desc.vertex.module = module;
     desc.vertex.entryPoint = sv(vs);
     desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
     desc.primitive.cullMode = WGPUCullMode_None;
@@ -296,12 +301,12 @@ static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, c
 }
 
 // Standard pipelines blend premultiplied source-over, as metal_mac.m's do.
-static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
+static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, WGPUShaderModule module, const char *vs, const char *fs) {
     WGPUBlendState blend = {
         .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
         .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
     };
-    return make_pso_with_blend(g, pl, vs, fs, blend);
+    return make_pso_with_blend(g, pl, module, vs, fs, blend);
 }
 
 static WGPUBuffer make_buffer(UiGpu *g, WGPUBufferUsage usage, uint64_t size) {
@@ -389,6 +394,7 @@ static bool msg_is_device_lost(WGPUStringView msg) {
 static void on_scope(WGPUPopErrorScopeStatus st, WGPUErrorType type, WGPUStringView msg, void *u1, void *u2) {
     if (st != WGPUPopErrorScopeStatus_Success || type != WGPUErrorType_NoError) {
         *(bool *)u1 = true;
+        if (msg.data) fprintf(stderr, "ui wgpu: %.*s\n", (int)msg.length, msg.data);
         UiGpu *g = (UiGpu *)u2;
         if (g && msg_is_device_lost(msg)) mark_device_lost(g);
     }
@@ -531,12 +537,12 @@ static bool make_pipelines(UiGpu *g) {
         .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
         .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
     };
-    g->quad_pso = make_pso(g, g->frame_pl, "quad_vs", "quad_fs");
-    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend);
-    g->glyph_pso = make_pso(g, g->frame_pl, "glyph_vs", "glyph_fs");
-    g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
-    g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
-    g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
+    g->quad_pso = make_pso(g, g->frame_pl, g->shader, "quad_vs", "quad_fs");
+    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, g->shader, "quad_vs", "vibrancy_fs", vib_blend);
+    g->glyph_pso = make_pso(g, g->frame_pl, g->shader, "glyph_vs", "glyph_fs");
+    g->tri_pso = make_pso(g, g->frame_pl, g->shader, "tri_vs", "tri_fs");
+    g->stroke_pso = make_pso(g, g->frame_pl, g->shader, "stroke_vs", "stroke_fs");
+    g->image_pso = make_pso(g, g->image_pl, g->shader, "image_vs", "image_fs");
     return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso;
 }
 
@@ -555,6 +561,35 @@ static WGPUBindGroup make_frame_group(UiGpu *g) {
     WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     bgd.layout = g->frame_bgl; bgd.entryCount = 9; bgd.entries = be;
     return wgpuDeviceCreateBindGroup(g->device, &bgd);
+}
+
+// Compiles `src`, the WGSL fragment entry point `fn`, into `slot` (1..UI_MAX_MATERIALS). It follows
+// the built-in shaders in one module, so it sees the inputs and helpers of quad_fs, and it blends
+// like one. Returns false and leaves the slot empty, which draws plain quads, when it does not compile.
+bool ui_gpu_register_material(UiGpu *g, uint32_t slot, const char *src, uint64_t len, const char *fn) {
+    if (!g || !g->device || slot == 0u || slot > UI_MAX_MATERIALS) return false;
+    if (g->mat_pso[slot]) { wgpuRenderPipelineRelease(g->mat_pso[slot]); g->mat_pso[slot] = NULL; }
+    const size_t pre = sizeof(ui_shaders_wgsl) - 1u;
+    char *code = (char *)malloc(pre + (size_t)len);
+    if (!code) return false;
+    memcpy(code, ui_shaders_wgsl, pre);
+    memcpy(code + pre, src, (size_t)len);
+    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+    wgsl.code = (WGPUStringView){ .data = code, .length = pre + (size_t)len };
+    WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    smd.nextInChain = &wgsl.chain;
+
+    bool failed = false;
+    push_scopes(g);
+    WGPUShaderModule module = wgpuDeviceCreateShaderModule(g->device, &smd);
+    WGPURenderPipeline pso = module ? make_pso(g, g->frame_pl, module, "quad_vs", fn) : NULL;
+    pop_scopes(g, &failed);
+
+    free(code);
+    if (module) wgpuShaderModuleRelease(module);
+    if (pso && failed) { wgpuRenderPipelineRelease(pso); pso = NULL; }
+    g->mat_pso[slot] = pso;
+    return pso != NULL;
 }
 
 // Doubles the storage buffer in *buf until `need` instances fit, points the frame's bind group at it
@@ -1019,16 +1054,26 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
     wgpuRenderPassEncoderDraw(rp, 6, count, 0, first);
 }
 
-// Coalesces contiguous runs of regular quads vs QUAD_VIBRANCY (kind == 1) hole punches while
-// preserving exact painter's order.
+// A quad whose material is not registered draws like a plain one.
+static WGPURenderPipeline quad_pipeline(const UiGpu *g, uint32_t kind) {
+    if (kind == 1u) return g->vibrancy_pso;
+    if (kind > QUAD_MATERIAL_BASE && kind <= QUAD_MATERIAL_BASE + UI_MAX_MATERIALS) {
+        WGPURenderPipeline pso = g->mat_pso[kind - QUAD_MATERIAL_BASE];
+        if (pso) return pso;
+    }
+    return g->quad_pso;
+}
+
+// Coalesces contiguous runs of quads that draw through one pipeline while preserving exact
+// painter's order.
 static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
     if (count == 0) return;
     uint32_t i = first, end = first + count;
     while (i < end) {
-        bool is_vib = g->quads[i].kind == 1u;
+        WGPURenderPipeline pso = quad_pipeline(g, g->quads[i].kind);
         uint32_t j = i + 1;
-        while (j < end && (g->quads[j].kind == 1u) == is_vib) j++;
-        wgpuRenderPassEncoderSetPipeline(rp, is_vib ? g->vibrancy_pso : g->quad_pso);
+        while (j < end && quad_pipeline(g, g->quads[j].kind) == pso) j++;
+        wgpuRenderPassEncoderSetPipeline(rp, pso);
         wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
         i = j;
     }
@@ -1962,6 +2007,9 @@ void ui_gpu_destroy(UiGpu *g) {
     if (g->frame_pl) wgpuPipelineLayoutRelease(g->frame_pl);
     if (g->image_bgl) wgpuBindGroupLayoutRelease(g->image_bgl);
     if (g->frame_bgl) wgpuBindGroupLayoutRelease(g->frame_bgl);
+    for (uint32_t slot = 1u; slot <= UI_MAX_MATERIALS; slot++) {
+        if (g->mat_pso[slot]) wgpuRenderPipelineRelease(g->mat_pso[slot]);
+    }
     if (g->shader) wgpuShaderModuleRelease(g->shader);
     if (g->queue) wgpuQueueRelease(g->queue);
     if (g->device) wgpuDeviceRelease(g->device);
@@ -2049,6 +2097,11 @@ bool ui_gpu_post_next(UiGpu *g, UiLinuxPostPass fn, void *ctx) {
     (void)g; (void)fn; (void)ctx;
     return false;
 }
+bool ui_gpu_register_material(UiGpu *g, uint32_t slot, const char *src, uint64_t len, const char *fn) {
+    (void)g; (void)slot; (void)src; (void)len; (void)fn;
+    return false;
+}
+
 uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
     (void)g; (void)dst; (void)dst_cap;
     errno = ENOSYS;
