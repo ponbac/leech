@@ -245,8 +245,8 @@ test "the search field edits and clears the map" {
     let w = ui.Scene.open<Msg>(2048, a.w, a.h)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
-    w.input_with(mut a, .Down { x: 90.0, y: 62.0 }, draw, test_action)
-    w.input_with(mut a, .Up { x: 90.0, y: 62.0 }, draw, test_action)
+    w.input_with(mut a, .Down { x: 640.0, y: 170.0 }, draw, test_action)
+    w.input_with(mut a, .Up { x: 640.0, y: 170.0 }, draw, test_action)
     w.input_with(mut a, .Commit { text: "NODE" }, draw, test_action)
     let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
     assert a.filters.query == "NODE" && a.results.len() == 1 && a.matches_only
@@ -283,7 +283,7 @@ test "size age path category paging and navigation use the same matches" {
     assert a.results.len() == 5 && a.disk.items[a.results[0].to_u64()].node == 6
     a.act(.Page(true))
     assert a.page == 1
-    a.act(.Sort)
+    a.act(.Sort(.Oldest))
     assert a.page == 0 && a.disk.items[a.results[0].to_u64()].node == 2
     a.act(.Size(1))
     a.act(.Age(2))
@@ -454,18 +454,18 @@ test "the compact window keeps search and both map buttons accessible" {
     let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
     let sh = ui.Window.headless(.Dark)
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
-    scene.input_with(mut a, .Down { x: 445.0, y: 22.0 }, draw, test_action)
-    scene.input_with(mut a, .Up { x: 445.0, y: 22.0 }, draw, test_action)
+    scene.input_with(mut a, .Down { x: 535.0, y: 72.0 }, draw, test_action)
+    scene.input_with(mut a, .Up { x: 535.0, y: 72.0 }, draw, test_action)
     assert a.flow.open
     for _ in 0..60u64 { let _ = a.advance(0.02) }
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
-    scene.input_with(mut a, .Down { x: 90.0, y: 62.0 }, draw, test_action)
-    scene.input_with(mut a, .Up { x: 90.0, y: 62.0 }, draw, test_action)
+    scene.input_with(mut a, .Down { x: 640.0, y: 170.0 }, draw, test_action)
+    scene.input_with(mut a, .Up { x: 640.0, y: 170.0 }, draw, test_action)
     scene.input_with(mut a, .Commit { text: "NODE" }, draw, test_action)
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
     assert a.filters.query == "NODE" && a.flow.layers.len() == 1
-    scene.input_with(mut a, .Down { x: 389.0, y: 22.0 }, draw, test_action)
-    scene.input_with(mut a, .Up { x: 389.0, y: 22.0 }, draw, test_action)
+    scene.input_with(mut a, .Down { x: 491.0, y: 72.0 }, draw, test_action)
+    scene.input_with(mut a, .Up { x: 491.0, y: 72.0 }, draw, test_action)
     assert !a.flow.open && a.matches_only && a.filters.query == "NODE"
 }
 
@@ -574,7 +574,7 @@ test "bulk cleanup preserves selection across pages, disarms on edits and drops 
     a.act(.ToggleFolder(6))
     a.act(.Page(true))
     a.act(.ToggleFolder(2))
-    a.act(.Sort)
+    a.act(.Sort(.Oldest))
     assert a.bulk.nodes.len() == 2 && a.bulk_size() == 30_000_000
     a.act(.MoveBulk)
     assert !a.busy && a.jobs.is_empty()
@@ -921,7 +921,7 @@ test "the most active thread decides about a shared worktree" {
     }
 }
 
-priv fn thread(id: str, state: Phase, folders: Vec<str>, pulls: Vec<OpenPull>) -> Thread { Thread { owner: Owner { id: id.clone(), title: "", project: "", state }, folders: folders.clone(), roots: [], pulls: pulls.clone() } }
+priv fn thread(id: str, state: Phase, folders: Vec<str>, pulls: Vec<OpenPull>) -> Thread { Thread { owner: Owner { id: id.clone(), title: "", project: "", state }, folders: folders.clone(), roots: [], pulls: pulls.clone(), agents: [], machine: "" } }
 
 test "a path is found in a scan of a whole Mac" {
     let d = Disk.new("/System/Volumes/Data", 0)
@@ -949,13 +949,22 @@ test "threads come from the database of T3 with the folders of their subagents" 
         assert run_tool("sqlite3", [file.clone(), T3_TABLES.clone()]) == ""
         assert add_thread(file, "done", "done", "$root/one", "{\"settledOverride\":\"settled\",\"pullRequests\":[{\"number\":5,\"snapshot\":{\"state\":\"open\",\"headBranch\":\"two\"}}]}") == ""
         assert add_thread(file, "helper", "done", "$root/two", "{}") == "" && add_thread(file, "helper2", "done", "$root/loose", "{}") == ""
+        assert add_thread(file, "sharing", "done", "$root/one", "{}") == ""
         assert add_thread(file, "scratch", "scratch", "$root/own", "{\"snoozedUntil\":\"2020-01-01T00:00:00.000Z\"}") == "" && add_thread(file, "helper3", "scratch", "$root/own/part", "{}") == ""
         // Both work in the folder of a project that is a worktree, and only one goes on.
         for (id, more) in [("direct", ""), ("over", ",\"settledOverride\":\"settled\"")] { assert add_thread(file, id, id, "", "{\"worktreePath\":null$more}") == "" }
         assert add_thread(file, "project", "project", "$root/repo", "{}") == "" && add_thread(file, "busy", "busy", "$root/gone", "{}") == ""
-        assert run_tool("sqlite3", [file.clone(), "insert into orchestration_v2_projection_runs values ('busy', null), ('done', '2020-01-01'); insert into projection_projects values ('p', 'App', '$root/repo'), ('q', 'Home', '$root/home'); update orchestration_v2_projection_threads set project_id = 'q' where thread_id in ('direct', 'over')"]) == ""
+        assert run_tool("sqlite3", [file.clone(), "insert into orchestration_v2_projection_runs (thread_id, completed_at) values ('busy', null), ('done', '2020-01-01'); insert into projection_projects (project_id, title, workspace_root) values ('p', 'App', '$root/repo'), ('q', 'Home', '$root/home'); update orchestration_v2_projection_threads set project_id = 'q' where thread_id in ('direct', 'over')"]) == ""
 
+        std.sys.write_text("$root/userdata/environment-id", "this machine\n")?
         let .Ok { value: threads } = read_threads(root) else { assert false; return }
+        // Subagents have a folder and a title of their own, but not in the folder of a project.
+        for t in threads {
+            assert t.machine == "this machine"
+            if t.owner.id != "done" { assert t.agents.len() == (if t.owner.id == "scratch" { 1u64 } else { 0u64 }); continue }
+            assert t.agents.len() == 2
+            for a in t.agents { assert a.title == "Title of ${a.id}" && a.folder == (if a.id == "helper" { "$root/two" } else { "$root/loose" }) }
+        }
         let d = Disk.new(root, seconds_now())
         d.threads = threads.clone()
         d.read()
@@ -988,7 +997,7 @@ test "threads come from the database of T3 with the folders of their subagents" 
         assert sum == r.totals.sum(.None).bytes
         // A scan only gets what is below its root.
         let near = threads_below(root, "$root/two")
-        assert near.len() == 1 && near[0].owner.id == "done" && near[0].folders == ["$root/two"]
+        assert near.len() == 1 && near[0].owner.id == "done" && near[0].folders == ["$root/two"] && near[0].agents.len() == 1
         // Another version of T3 is no reason to call anything safe.
         assert run_tool("sqlite3", [file.clone(), "alter table orchestration_v2_projection_threads rename column deleted_at to gone_at"]) == ""
         assert read_threads(root) is .Err { .. }
@@ -1027,6 +1036,8 @@ test "the panel lists the threads with what each one takes" {
     a.act(.Show(.Worktrees))
     assert a.results.len() == 4 && a.found() == 59_000_000
     a.act(.Show(.Threads))
+    // `own` has a worktree in it. The folder that is gone does not count.
+    assert a.disk.uses[0].folders == 2 && a.disk.uses[1].folders == 1 && a.disk.uses[2].folders == 2 && a.disk.uses[3].folders == 0
     // The largest first. A shared worktree is in the size of both threads, and once in the total.
     assert a.results == [0, 1, 2] && a.found() == 64_000_000
     let uses: view Vec<Use> = a.disk.uses
@@ -1048,8 +1059,234 @@ test "the panel lists the threads with what each one takes" {
     a.act(.Search("/x/one"))
     assert a.disk.lead(2, .None) == Option.Some(0) && a.disk.sums[Phase.Open.ix()].bytes == 0
     a.act(.Search(""))
-    a.act(.Sort)
+    a.act(.Sort(.Oldest))
     assert a.results == [2, 0, 1]
+}
+
+/// Two threads with subagents. `/x/two` is for the subagent of `a`, and `b` works there too.
+priv fn with_agents() -> App {
+    let a = thread("a", .Settled, ["/x/one", "/x/two", "/x/own"], [])
+    a.owner.title = "Big job"
+    a.machine = "m"
+    a.agents = [Agent { id: "x:1%", title: "Small job", folder: "/x/two" }]
+    let b = thread("b", .Open, ["/x/two"], [])
+    b.owner.title = "Other"
+    with_threads([move a, move b])
+}
+
+priv fn App.name_at(a: App, node: u32) -> str { a.name_of(a.disk.items[(a.disk.owner.get(node) ?? NONE).to_u64()]) }
+
+/// The folders of the list, in its order.
+priv fn App.listing(a: App) -> Vec<u32> { [a.disk.items[i.to_u64()].node for i in a.results] }
+
+test "a folder has the title and the link of whom it was made for" {
+    let a = with_agents()
+    a.act(.Show(.Worktrees))
+    // The most active thread names a folder that several use. A worktree in one keeps its own name.
+    assert a.name_at(1) == "Big job" && a.name_at(2) == "Other" && a.name_at(5) == "inner" && a.name_at(3) == "free"
+    assert a.link_of(1) == "t3code://threads/m/a" && a.link_of(2) == "" && a.link_of(3) == "" && a.link_of(5) == a.link_of(1)
+    // The search finds a folder by that title.
+    a.act(.Search("big job"))
+    assert a.results.len() == 1 && a.disk.items[a.results[0].to_u64()].node == 1
+    a.act(.Search(""))
+    a.act(.Show(.Threads))
+    a.act(.Search("small"))
+    assert a.results == [0]
+    a.act(.Choose(0))
+    // In an open thread it finds folders, and all of them by the name of the thread.
+    assert a.listing() == [2]
+    a.act(.Search("big"))
+    assert a.listing() == [1, 2, 4, 5]
+    a.act(.Search(""))
+    assert a.name_at(2) == "Small job" && a.link_of(2) == "t3code://threads/m/x%3A1%25" && a.disk.items[a.results[0].to_u64()].node == 1
+    for c in a.cells { if c.node == 2 { assert a.cell_name(c) == "Small job" } }
+}
+
+test "another thread at work in a worktree changes neither its name nor its link" {
+    let a = thread("a", .Settled, ["/x/one"], [])
+    a.owner.title = "Big job"
+    let b = thread("b", .Open, [], [])
+    b.owner.title = "Other"
+    b.roots = ["/x/one"]
+    let c = with_threads([Thread { machine: "m", ..a.clone() }, Thread { machine: "m", ..b.clone() }])
+    c.act(.Show(.Worktrees))
+    assert c.disk.workers_of(1) == [1, 0] && c.name_at(1) == "Big job" && c.link_of(1) == "t3code://threads/m/a"
+    // On the map of the threads, the one that the filters show names a shared folder, and its card is about the same one.
+    a.folders = ["/x/two"]
+    b.folders = ["/x/two"]
+    b.roots = []
+    let c = with_threads([Thread { machine: "m", ..a.clone() }, Thread { machine: "m", ..b.clone() }])
+    c.act(.Show(.Threads))
+    c.act(.ThreeD(false))
+    for (search, title, link) in [("big", "Big job", "t3code://threads/m/a"), ("other", "Other", "t3code://threads/m/b")] {
+        c.act(.Search(search.clone()))
+        assert c.cells.len() == 1 && c.cell_name(c.cells[0]) == title && c.name_at(2) == title && c.link_of(2) == link
+    }
+}
+
+test "Cleanup finds the packages of a project by the thread it was made for" {
+    let d = Disk.new("/x", 40 * 86400)
+    let root = named(0, [("t3-1b23", 1)], 0)
+    root.threads = [thread("a", .Settled, ["/x/t3-1b23"], [])]
+    root.threads[0].owner.title = "Fix the billing"
+    d.merge(move root)
+    d.merge(named(1, [("node_modules", 2)], GIT | LINKED | PACKAGE))
+    let node = named(2, [], 0)
+    node.listed[0].loose = 30_000_000
+    d.merge(move node)
+    let a = App { place: "/x", disk: move d }
+    a.resize(1440.0, 900.0)
+    a.grew(false)
+    assert a.listing() == [2] && a.name_at(2) == "Fix the billing"
+    a.act(.Search("billing"))
+    assert a.listing() == [2]
+    a.act(.Search("shipping"))
+    assert a.listing().is_empty()
+}
+
+test "a tab that is chosen during the scan has its list at the end" {
+    let a = App { place: "/x", disk: Disk.new("/x", 40 * 86400), reading: true, busy: true }
+    a.resize(900.0, 640.0)
+    a.picked = .Some(0)
+    a.act(.Show(.Threads))
+    assert a.filters.shelf == .Threads && a.listed() && !a.matches_only && a.results.is_empty() && a.picked.is_none()
+    let done = three_threads()
+    a.disk = done.disk.unread()
+    a.disk.threads = done.disk.threads.clone()
+    let root = named(0, [("one", 1)], 0)
+    a.disk.merge(move root)
+    let one = named(1, [], GIT | LINKED)
+    one.listed[0].loose = 30_000_000
+    a.disk.merge(move one)
+    a.grew(false)
+    assert a.results == [0] && a.found() == 30_000_000 && a.matches_only
+    // A new scan stays on the tab, and so does a reset of the filters.
+    a.act(.Search("nothing"))
+    assert a.results.is_empty()
+    a.act(.ResetFilters)
+    assert a.filters.shelf == .Threads && a.results == [0]
+    a.act(.Rescan)
+    assert a.filters.shelf == .Threads && a.reading
+}
+
+test "a long list scrolls within its ends, opens the row that was clicked and leads back to it" {
+    let threads: Vec<Thread> = []
+    for i in 0..300u64 { threads.push(Thread { machine: "m", ..thread("t$i", .Open, ["/x/one"], []) }) }
+    let a = with_threads(threads)
+    a.resize(900.0, 640.0)
+    a.act(.Show(.Threads))
+    let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    // The list is 500 points high with its titles, and each row 42.
+    assert a.results.len() == 300 && a.scroll_end() == 300.0 * 42.0 - 466.0 && a.in_sight() == (0, 12)
+    scene.input_with(mut a, .Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: 84.0 }, draw, test_action)
+    assert a.scrolled() == 84.0 && a.in_sight() == (2, 14)
+    a.act(.Scroll(-1000.0))
+    assert a.scrolled() == 0.0
+    // The bar moves the list only while the button is down, and the user can lose it to a search.
+    a.act(.Grab(1.0))
+    a.act(.Search("nothing"))
+    a.act(.Search(""))
+    a.act(.Drag(1.0))
+    assert a.scrolled() == 0.0
+    a.act(.Grab(1.0))
+    assert a.scrolled() == a.scroll_end() && a.in_sight() == (288, 300)
+    a.act(.Drag(0.5))
+    a.act(.LetGo)
+    a.act(.Drag(0.0))
+    let at = a.scrolled()
+    assert at == a.scroll_end() * 0.5
+    // A click on the link of a row opens the thread in T3 Code, not its folders.
+    let (first, _) = a.in_sight()
+    let y = 134.0 + (first + 1).to_f32() * 42.0 - at + 21.0
+    let c = a.columns(544.0 - 14.0)
+    let row = a.results[first + 1]
+    for x in [16.0f32 + 12.0 + c.name - 14.0, 60.0] {
+        assert a.lists_threads()
+        scene.invalidate()
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+        scene.input_with(mut a, .Down { x, y }, draw, test_action)
+        scene.input_with(mut a, .Up { x, y }, draw, test_action)
+        assert a.jobs.len() == 1 && a.jobs[0] is .Open { link } && link == "t3code://threads/m/t$row"
+    }
+    assert a.filters.thread == Option.Some(row) && a.scrolled() == 0.0 && a.results.len() == 1
+    a.act(.Up)
+    assert a.lists_threads() && a.scrolled() == at
+    // Another folder starts at the top.
+    a.act(.Go(1))
+    assert a.focus == 1 && a.scrolled() == 0.0
+}
+
+test "what is safe can come first, and a view stays with its tab" {
+    let a = three_threads()
+    a.act(.Show(.Worktrees))
+    a.act(.Sort(.Safe))
+    assert a.listing() == [1, 2, 3, 5]
+    a.act(.Pick(5))
+    a.act(.CheckTree(false))
+    a.take(.Checked { node: 5, review: Review { branch: "b", kept_by: ["b"], thread_state: .Some(.Settled), local: .Clean, remote: .Nowhere, home: "/x/main/.git" } })
+    assert a.listing() == [5, 1, 2, 3]
+    a.act(.Show(.Cleanup))
+    assert a.order == .Size && !a.listed()
+    a.act(.AsList)
+    a.act(.Show(.Threads))
+    a.flow.enabled = true
+    a.act(.ThreeD(true))
+    assert a.deep() && !a.flow.layers.is_empty()
+    a.act(.Show(.Cleanup))
+    // The 3D map waits behind the list, and follows the filters again when it is back.
+    assert a.listed() && !a.deep() && a.flow.layers.is_empty()
+    a.act(.Show(.Threads))
+    a.act(.AsList)
+    a.act(.Search("nothing"))
+    a.act(.Search(""))
+    assert a.flow.layers.is_empty()
+    a.act(.ThreeD(true))
+    assert a.deep() && !a.flow.layers.is_empty()
+    let _ = a.step_flow(1.0)
+    // A folder opened in the list does not cut the 3D map down to one level.
+    a.act(.AsList)
+    a.act(.Go(4))
+    a.act(.Go(0))
+    a.act(.ThreeD(true))
+    assert a.deep() && !a.flow.overview
+    a.act(.Show(.Cleanup))
+    a.act(.Go(4))
+    a.act(.Show(.Threads))
+    assert a.deep() && !a.flow.overview
+    a.act(.Go(0))
+    assert a.flow.overview
+    // From the list, the flat map comes at once.
+    a.act(.AsList)
+    a.act(.ThreeD(false))
+    assert !a.listed() && a.flow.spread == 0.0 && a.flow.layers.is_empty()
+    // A fold that the list covers halfway is over when the map is back.
+    a.act(.ThreeD(true))
+    for _ in 0u64..60 { let _ = a.advance(0.05) }
+    a.act(.ThreeD(false))
+    let _ = a.advance(0.05)
+    a.act(.Show(.Cleanup))
+    let _ = a.advance(0.05)
+    a.act(.Show(.Threads))
+    assert !a.deep() && a.flow.spread == 0.0 && a.flow.layers.is_empty()
+    a.act(.ThreeD(true))
+    for _ in 0u64..60 { let _ = a.advance(0.05) }
+    a.act(.Replay)
+    let _ = a.advance(0.05)
+    a.act(.Show(.Cleanup))
+    let _ = a.advance(0.05)
+    assert a.flow.open && !a.flow.replay
+    a.act(.Show(.Worktrees))
+    a.act(.Pick(5))
+    a.act(.Locate)
+    assert !a.listed() && a.focus == 4
+    // Nor does the order stay when the tab changes during a scan.
+    a.act(.Rescan)
+    a.act(.Show(.Cleanup))
+    a.disk = three_threads().disk
+    a.grew(false)
+    assert a.order == .Size
 }
 
 test "a folder counts for the threads in it or around it, not for one that works deeper" {
@@ -1147,6 +1384,7 @@ test "a worktree that the filters leave out is not in the total of the one aroun
     a.grew(false)
     a.act(.Show(.Worktrees))
     assert a.results.len() == 2 && a.found() == 1_300_000_000 && a.matches_only
+    a.act(.ThreeD(false))
     a.flow.open = true
     a.refresh_flow()
     assert a.flow.files == [3]
@@ -1170,17 +1408,24 @@ test "all worktrees in the list are checked in turns" {
     for k in asks { a.take(.Checked { node: k.node, review: Review { thread_state: .Some(if k.node == 2 { .Open } else { .Settled }), ..done.clone() } }) }
     assert a.checking.is_empty() && a.jobs.is_empty()
     assert a.trees == 3 && a.checked == 3
-    assert a.safe.count == 2 && a.safe.bytes == 34_000_000 && a.thread_safe.get(0)? == 30_000_000 && a.thread_safe.get(2)? == 4_000_000
+    assert a.safe.count == 2 && a.safe.bytes == 34_000_000 && a.safe_bytes(0) == 30_000_000 && a.safe_bytes(2) == 4_000_000
     // What was not checked is not called unsafe.
     a.act(.Show(.Worktrees))
     assert a.trees == 4 && a.checked == 3
-    // More than one job can take, stopped after the first.
+    // More than one job can take, stopped after the second.
     for i in 0..40u32 { a.unchecked.push(Ask { node: 1, path: "/x/one", online: false }) }
     a.check_next()
     assert a.checking.len() == TOGETHER && a.unchecked.len() == 40 - TOGETHER
+    // The rows stay where they are until the last job is done.
+    a.act(.Sort(.Safe))
+    a.results.reverse()
+    let rows = a.results.clone()
+    a.take(.Checked { node: 1, review: done.clone() })
+    assert a.checking.len() == 40 - TOGETHER && a.unchecked.is_empty() && a.results == rows
+    a.unchecked.push(Ask { node: 1, path: "/x/one", online: false })
     a.act(.StopChecks)
     a.take(.Checked { node: 1, review: done.clone() })
-    assert a.checking.is_empty() && a.jobs.len() == 1
+    assert a.checking.is_empty() && a.jobs.len() == 2
     a.act(.Rescan)
     assert a.reading && a.reviews.is_empty()
 }
@@ -1211,14 +1456,17 @@ test "headings and rows of the threads agree with the level that is shown" {
 }
 
 priv fn add_thread(file: str, id: str, top: str, folder: str, more: str) -> str needs { std.sys.Process } {
-    run_tool("sqlite3", [file.clone(), "insert into orchestration_v2_projection_threads values ('$id', 'Title\nof $id', 'p', null, null, json_patch('{\"lineage\":{\"rootThreadId\":\"$top\"},\"worktreePath\":\"$folder\"}', '$more'))"])
+    // A thread can be younger than what it started, after an import.
+    let created = if id == top { "2026-01-02" } else { "2026-01-01" }
+    run_tool("sqlite3", [file.clone(), "insert into orchestration_v2_projection_threads (thread_id, title, project_id, created_at, payload_json) values ('$id', 'Title\nof $id', 'p', '$created', json_patch('{\"lineage\":{\"rootThreadId\":\"$top\"},\"worktreePath\":\"$folder\"}', '$more'))"])
 }
 
 /// The part of T3's tables that Leech reads.
+/// The tables with all columns of T3 Code 0.1.18, because a name in two of them must not break the query.
 priv const T3_TABLES: str = """
-create table orchestration_v2_projection_threads (thread_id text, title text, project_id text, archived_at text, deleted_at text, payload_json text);
-create table orchestration_v2_projection_runs (thread_id text, completed_at text);
-create table projection_projects (project_id text, title text, workspace_root text);
+create table orchestration_v2_projection_threads (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json, provider_instance_id, fork_run_ids_json);
+create table orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, payload_json, provider_instance_id, model_anchor);
+create table projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at, deleted_at, default_model_selection_json, default_thread_env_mode, favicon_path, auto_pull, project_icon_json, pinned_at, archived_at, has_custom_title, tracked_folders_json);
 """
 
 test "the report on worktrees reads ignored names as they are" {
@@ -1311,13 +1559,14 @@ priv fn told(list: Vec<Thread>) -> std.bytes.Bytes {
 }
 
 test "threads from another machine have one line and full paths" {
-    for (folder, title, good) in [("/x/app", "a\nb", true), ("", "a b", false), ("app", "a b", false)] {
+    for (folder, agent, good) in [("/x/app", "/x/b", true), ("", "/x/b", false), ("app", "/x/b", false), ("/x/app", "b", false)] {
         let t = thread("a", .Open, [folder.clone()], [])
-        t.owner.title = title.clone()
+        t.owner.title = "a\nb"
+        t.agents = [Agent { id: "s", title: "c\nd", folder: agent.clone() }]
         let a = Arrived { greeted: true }
         let at: u64 = 0
         let step = a.next(told([t]).view_of(), mut at)
-        assert if step is .Found(b) { good && b.threads[0].owner.title == "a b" } else { !good && step is .Bad }
+        assert if step is .Found(b) { good && b.threads[0].owner.title == "a b" && b.threads[0].agents[0].title == "c d" } else { !good && step is .Bad }
     }
 }
 

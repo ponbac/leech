@@ -43,7 +43,8 @@ Leech draws the disk as it scans. Larger tiles use more space. Red shows folders
 
 ## Find and review folders
 
-- Search by path or category. Combine categories with size and age filters. **Matches only** resizes the map to show the results.
+- The tabs at the top choose what to look at: **Cleanup**, **Worktrees** and, on a machine with [T3 Code](#threads-of-t3-code), **Threads**. Each tab is a **List** or a **Map**. In a list, click the title of a column to sort by it.
+- Search by name, path or category. Combine categories with size and age filters. **Matches only** resizes the map to show the results.
 - Click a folder to inspect it. Use **Reveal** to check it in your file manager.
 - In **Cleanup**, check multiple folders across pages. In 3D, open **Review folders** first. Select **Review** to see the paths and combined size. Use **Back** to edit the selection.
 - Click **This Mac** or **This computer** to clear the file trace and return to the root. Drag the 3D map to turn it.
@@ -56,7 +57,7 @@ Worktrees and individual large files are for inspection only. Run Git checks onl
 
 **Check all with Git** checks every worktree in the list without GitHub, the largest first, and adds up what is safe to delete. It gives the same levels as `leech worktrees`, which also prints the commands.
 
-On a machine with [T3 Code](#threads-of-t3-code) there is a third tab, **Threads**. It lists each thread with its state and the space of its folders, and the map shows the title of the thread on each folder. Click a state to see only its threads, or a thread to see only its folders. Search also finds titles, projects and ids.
+On a machine with [T3 Code](#threads-of-t3-code) a worktree has the title of the thread or the subagent that it was made for, with the folder below it, and **Threads** lists each thread with its state and the space of its folders. Click a state to see only its threads, or a thread to see only its folders. **Open in T3 Code**, or ↗ in a list, opens the thread in the T3 Code app. This also works for the threads of [another machine](#another-machine) that the app is connected to. Search finds titles, projects and ids too.
 
 ## Command line
 
@@ -110,7 +111,7 @@ ssh dev-1 mkdir -p .local/bin
 scp leech dev-1:.local/bin/leech
 ```
 
-Leech runs `ssh` without asking for anything, so the connection must work without a password prompt. The scan runs over there and only sends names, sizes, dates and the titles and projects of T3 threads. This view is for looking: **Move to Trash**, **Show in Folder** and the Git checks work on this machine only. To clean up, run `leech report` on the other one.
+Leech runs `ssh` without asking for anything, so the connection must work without a password prompt. The scan runs over there and only sends names, sizes, dates and the titles, projects and ids of T3 threads. This view is for looking: **Move to Trash**, **Show in Folder** and the Git checks work on this machine only. To clean up, run `leech report` on the other one.
 
 ## Build for Windows
 

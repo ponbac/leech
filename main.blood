@@ -157,6 +157,7 @@ fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, t3: st
                     let _ = run_tool("C:\\Windows\\explorer.exe", ["/select,", usual_path(path)])
                 } else { reveal_path(path) }
             }
+            .Open { link } => open_apart(link)
         }
         continue()
     }
@@ -170,19 +171,24 @@ fn trash_path(path: str) -> str needs { std.sys.Process, std.sys.Fs } {
     run_tool("gio", ["trash", "--", path.clone()])
 }
 
+/// Opens a folder or a link in the app that is for it.
+priv fn open_apart(what: str) needs { std.sys.Process } {
+    if std.os.target_os() == 1 { let _ = run_tool("/usr/bin/open", [what.clone()]); return }
+    // xdg-open can stay until that app closes, so it gets a session of its own.
+    let cmd = std.sys.command("setsid")
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    for a in ["-f", "xdg-open", what.clone()] { std.sys.arg(mut cmd, a) }
+    let _ = output(cmd)
+}
+
 fn reveal_path(path: str) needs { std.sys.Process, std.sys.Fs } {
     if std.os.target_os() == 1 { let _ = run_tool("/usr/bin/open", ["-R", usual_path(path)]); return }
     // xdg-open cannot select the item. Open only its containing directory, not the item
     // itself. Keep a trailing slash so a non-directory cannot be opened as a file.
     let parent = std.path.parent(path) ?? "/"
     if parent.contains("�") { return }
-    let dir = if parent.ends_with("/") { parent.clone() } else { "$parent/" }
-    // xdg-open can stay until the file manager closes, so it gets a session of its own.
-    let cmd = std.sys.command("setsid")
-    cmd.stdout = .Null
-    cmd.stderr = .Null
-    for a in ["-f", "xdg-open", dir] { std.sys.arg(mut cmd, a) }
-    let _ = output(cmd)
+    open_apart(if parent.ends_with("/") { parent.clone() } else { "$parent/" })
 }
 
 /// Runs a desktop tool with an argument vector and returns what went wrong, or nothing.

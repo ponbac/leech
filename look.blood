@@ -55,15 +55,17 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BG, 1.0)) }) }) { mut v =>
         v.col("left", ui.Box { w: .Fixed(mw + PAD), h: .Fill, pad: ui.Insets { left: PAD } }) { mut v =>
             crumbs(a, mut v, mw)
-            v.stack("map", ui.Box { w: .Fixed(mw), h: .Fixed(mh), style: v.style(ui.Style { clip_children: true }) }) { mut v => map(a, mut v, mw, mh) }
-            v.on_input() { move e =>
-                match e.kind {
-                    .Move => .Send(.Hover { x: e.x, y: e.y })
-                    .Up { button: .Left } => .Send(.Release { x: e.x, y: e.y })
-                    .Cancel => .Send(.Leave)
-                    .Leave => .Send(.Leave)
-                    .Down { button: .Left, .. } => .Send(.Press { x: e.x, y: e.y })
-                    _ => .Pass
+            if a.listed() { full_list(a, mut v, mw, mh) } else {
+                v.stack("map", ui.Box { w: .Fixed(mw), h: .Fixed(mh), style: v.style(ui.Style { clip_children: true }) }) { mut v => map(a, mut v, mw, mh) }
+                v.on_input() { move e =>
+                    match e.kind {
+                        .Move => .Send(.Hover { x: e.x, y: e.y })
+                        .Up { button: .Left } => .Send(.Release { x: e.x, y: e.y })
+                        .Cancel => .Send(.Leave)
+                        .Leave => .Send(.Leave)
+                        .Down { button: .Left, .. } => .Send(.Press { x: e.x, y: e.y })
+                        _ => .Pass
+                    }
                 }
             }
             foot(a, mut v, mw)
@@ -84,7 +86,7 @@ priv fn crumbs(a: App, mut v: ui.View<Msg>, w: f32) {
     let buttons: f32 = if std.os.target_os() == 1 { BUTTONS_W } else { 0.0 }
     v.row("crumbs", ui.Box { h: .Fixed(TOP_H - 48.0), align: .Center, gap: 4.0, pad: ui.Insets { left: buttons } }) { mut v =>
         let brand: f32 = if w > 720.0 { 135.0 } else { 94.0 }
-        let trail = w - buttons - 80.0 - (if a.flow.enabled { 120.0 } else { 0.0 }) - brand - 4.0
+        let trail = w - buttons - 80.0 - brand - 4.0
         v.stack("wordmark", ui.Box { w: .Fixed(brand), h: .Fixed(44.0) }) { mut v =>
             let wide = w > 720.0
             let s: f32 = if wide { 32.0 } else { 23.0 }
@@ -96,33 +98,46 @@ priv fn crumbs(a: App, mut v: ui.View<Msg>, w: f32) {
         v.row("trail", ui.Box { w: .Fixed(trail), align: .Center, gap: 2.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             path_links(a, mut v, trail)
         }
-        if a.flow.enabled {
-            v.button_box("flat", "Flat", .Fixed(52.0), .Fixed(26.0), control(mut v, !a.flow.open), .ThreeD(false))
-            v.button_box("flow", "3D", .Fixed(60.0), .Fixed(26.0), control(mut v, a.flow.open), .ThreeD(true))
-        }
         if !a.busy && a.checking.is_empty() { v.button_box("scan", "Rescan", .Fixed(72.0), .Fixed(26.0), control(mut v, false), .Rescan) }
     }
     v.row("tools", ui.Box { w: .Fixed(w), h: .Fixed(48.0), align: .Center, gap: 10.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        let each: f32 = if w > 720.0 { 104.0 } else { 80.0 }
+        segments(mut v, "tabs") { mut v =>
+            v.button_box("cleanup", "Cleanup", .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Cleanup), .Show(.Cleanup))
+            v.button_box("trees", "Worktrees", .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Worktrees), .Show(.Worktrees))
+            // Only a machine with T3 Code has this one.
+            if !a.disk.threads.is_empty() { v.button_box("threads", "Threads", .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Threads), .Show(.Threads)) }
+        }
+        v.space()
         if a.reading {
             v.text("progress", "Scanning folders…    ${fixed(a.took.to_f64(), 1)} s", font(mut v, 13.0, ui.FACE_MEDIUM, 0.68))
             return
         }
-        let search = v.style(ui.Style {
-            font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ink(BONE, if a.filters.query == "" { 0.64 } else { 1.0 }))
-            bg: .Some(ink(SOLID, 1.0)), border_w: 1.0, border: .Some(ink(if a.filters.query == "" { 0x392c2e } else { 0x98515a }, 1.0))
-            radius: 8.0, pad: ui.Insets.xy(11.0, 6.0), caret_ink: .Some(ink(0xff988a, 1.0))
-        })
-        v.field("query", if a.filters.shelf == .Worktrees { "Search worktree paths" } else if a.filters.shelf == .Threads { "Search threads, projects or paths" } else if w < 600.0 { "Search paths or types" } else { "Search cleanup paths or categories" }, a.filters.query, ui.FieldSpec { w: .Fixed(std.num.min(w - 287.0, 372.0)), h: .Fixed(32.0), style: search }) { move text => .Search(move text) }
-        if a.filters.active() || a.matches_only {
-            v.button_box("reset", "Reset", .Fixed(58.0), .Fixed(30.0), control(mut v, false), .ResetFilters)
+        if !a.listed() { v.button_box("matches", "Matches only", .Fixed(98.0), .Fixed(28.0), control(mut v, a.matches_only), .Layout(!a.matches_only)) }
+        segments(mut v, "view") { mut v =>
+            v.button_box("list", "List", .Fixed(44.0), .Fixed(28.0), control(mut v, a.listed()), .AsList)
+            v.button_box("flat", "Map", .Fixed(44.0), .Fixed(28.0), control(mut v, !a.listed() && !a.flow.open), .ThreeD(false))
+            if a.flow.enabled { v.button_box("flow", "3D", .Fixed(44.0), .Fixed(28.0), control(mut v, a.deep()), .ThreeD(true)) }
         }
-        v.space()
-        v.row("layout", ui.Box { w: .Fixed(190.0), style: v.style(ui.Style { bg: .Some(ink(SOLID, 1.0)), radius: 8.0, pad: ui.Insets.all(3.0) }) }) { mut v =>
-            for mode in [false, true] {
-                let name = if mode { "Matches only" } else { "All files" }
-                v.button_box(name, name, .Fixed(if mode { 104.0 } else { 80.0 }), .Fixed(26.0), control(mut v, a.matches_only == mode), .Layout(mode))
-            }
-        }
+    }
+}
+
+/// Buttons next to each other, of which one is on.
+priv fn segments(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Hug, style: v.style(ui.Style { bg: .Some(ink(SOLID, 1.0)), radius: 8.0, pad: ui.Insets.all(3.0) }) }) { mut v => body(mut v) }
+}
+
+/// The search in names, paths and titles, with a button that shows everything again.
+priv fn search(a: App, mut v: ui.View<Msg>, w: f32) {
+    let on = a.filters.narrow()
+    let look = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ink(BONE, if a.filters.query == "" { 0.64 } else { 1.0 }))
+        bg: .Some(ink(SOLID, 1.0)), border_w: 1.0, border: .Some(ink(if a.filters.query == "" { 0x392c2e } else { 0x98515a }, 1.0))
+        radius: 8.0, pad: ui.Insets.xy(11.0, 5.0), caret_ink: .Some(ink(0xff988a, 1.0))
+    })
+    v.row("search", ui.Box { w: .Fixed(w), h: .Fixed(30.0), gap: 8.0, align: .Center }) { mut v =>
+        v.field("query", if a.filters.shelf == .Cleanup { "Search paths or types" } else if a.lists_threads() { "Search threads, projects, paths" } else { "Search names or paths" }, a.filters.query, ui.FieldSpec { w: .Fixed(if on { w - 66.0 } else { w }), h: .Fixed(30.0), style: look }) { move text => .Search(move text) }
+        if on { v.button_box("reset", "Reset", .Fixed(58.0), .Fixed(28.0), control(mut v, false), .ResetFilters) }
     }
 }
 
@@ -142,7 +157,7 @@ priv fn App.on_host(a: App, path: str) -> str { if a.disk.is_remote() { "${a.dis
 
 priv fn path_links(a: App, mut v: ui.View<Msg>, w: f32) {
     let end = a.focus
-    if a.flow.open && !a.flow.layers.is_empty() && a.flow.pinned != NONE {
+    if a.deep() && !a.flow.layers.is_empty() && a.flow.pinned != NONE {
         let last: view Layer = a.flow.layers[a.flow.layers.len() - 1]
         end = if a.disk.is_dir(last.branch) && a.disk.under(a.flow.pinned, last.branch) { last.branch } else { last.root }
     }
@@ -240,7 +255,7 @@ priv fn label(a: App, mut v: ui.View<Msg>, c: Cell, r: ui.Rect, alpha: f32) {
             let room = r.w - 2.0 * inset
             let y = r.y + r.h - (if r.w > 260.0 && r.h > 150.0 { 100.0 } else { 85.0 })
             let who = a.thread_at(c.node)
-            let text = fit(mut v, if who is .Some(t) { a.disk.threads[t].owner.title.clone() } else { title(a.disk, item) }, room, name, .Middle)
+            let text = fit(mut v, if who is .Some(t) { a.disk.threads[t].owner.title.clone() } else { a.name_of(item) }, room, name, .Middle)
             let age = if a.reading { "" } else { "  ·  ${age_text(item.age_days(a.disk.now))}" }
             let detail = if who is .Some(t) { a.disk.threads[t].owner.state.title() } else if item.kind == .Tree { a.disk.label(item) } else { a.disk.name(c.node) }
             let sub = fit(mut v, "$detail$age", room, meta, .Middle)
@@ -270,7 +285,23 @@ priv fn label(a: App, mut v: ui.View<Msg>, c: Cell, r: ui.Rect, alpha: f32) {
     else if !c.group && top + 2.0 * line < r.y + r.h && room > wide { let _ = v.paint_text(bytes, ui.PaintText { at: ui.Rect.new(left, top + line, room + 6.0, line), color: ink(BONE, alpha * bright * 0.84), font: small }) }
 }
 
-priv fn App.cell_name(a: App, c: Cell) -> str { if a.thread_at(c.node) is .Some(t) { a.disk.threads[t].owner.title.clone() } else { chain_name(a.disk, c) } }
+fn App.cell_name(a: App, c: Cell) -> str {
+    if a.thread_at(c.node) is .Some(t) { return a.disk.threads[t].owner.title.clone() }
+    let made = a.disk.made_title(c.node, a.filters.thread)
+    if made != "" { made } else { chain_name(a.disk, c) }
+}
+
+/// What to call an item: the thread or the subagent that its folder or project was made for, else `title`.
+fn App.name_of(a: App, it: Item) -> str {
+    let made = a.disk.made_title(a.disk.place_of(it), a.filters.thread)
+    if made != "" { made } else { title(a.disk, it) }
+}
+
+/// The link to whom the folder at `node` was made for, or else to the thread that works around it.
+fn App.link_of(a: App, node: u32) -> str {
+    if a.disk.maker(node, a.filters.thread) is .Some(m) { return a.disk.maker_link(m) }
+    if a.disk.front(node, a.filters.thread) is .Some(thread) { a.disk.maker_link(Maker { thread, agent: NONE }) } else { "" }
+}
 
 /// The names of the folders a cell stands for, joined.
 priv fn chain_name(d: Disk, c: Cell) -> str {
@@ -282,7 +313,7 @@ priv fn chain_name(d: Disk, c: Cell) -> str {
 
 priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
     v.row("foot", ui.Box { h: .Fixed(FOOT_H), align: .Center, gap: 10.0 }) { mut v =>
-        if a.flow.open || a.flow.replay {
+        if a.deep() || a.flow.replay && !a.listed() {
             v.button_box("replay", if a.flow.overview { "Trace path" } else { "Replay path" }, .Fixed(86.0), .Fixed(26.0), control(mut v, false), .Replay)
             v.button_box("pause", if a.flow.paused { "Resume" } else { "Pause" }, .Fixed(64.0), .Fixed(26.0), control(mut v, false), .Pause)
             v.button_box("detail", "File detail", .Fixed(80.0), .Fixed(26.0), control(mut v, a.flow.detail), .Detail)
@@ -300,7 +331,8 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
         let right = if a.reading { "" } else { "${count_text(a.disk.files)} files in ${fixed(a.took.to_f64(), 1)} s" }
         // Describe the same target that a click opens.
         if a.filters.shelf == .Worktrees { left = "Worktree sizes include source files. Review each one." }
-        else if a.filters.shelf == .Threads { left = "Area shows the folders that threads work in" }
+        else if a.filters.shelf == .Threads { left = if a.listed() { "Sizes are those of the folders that a thread and its subagents work in." } else { "Area shows the folders that threads work in" } }
+        else if a.listed() { left = "Your tools can build or download all of this again." }
         else if a.matches_only { left = "Area shows matching folder sizes" }
         else if a.filters.active() { left = "Red shows matches in the full folder" }
         if a.mouse is .Some(at) {
@@ -341,7 +373,7 @@ priv fn panel(a: App, mut v: ui.View<Msg>) {
             v.stack("drop", ui.Box { w: .Fixed(drop), h: .Fixed(drop * 1.145) }) { mut v =>
                 let share = std.num.clamp(a.shown / std.num.max(1.0, d.bytes(a.focus).to_f64()), 0.0, 1.0)
                 if !a.flow.enabled { flat_drop(mut v, 0.0, 0.0, drop, share.to_f32()); return }
-                let _ = v.paint_rect(flow_mark(ui.Rect.new(0.0, 0.0, drop, drop * 1.145), if a.flow.open { a.flow.clock } else { a.time }, share.to_f32(), 0.0, -2.0, 0.0, 0.0, 0.0))
+                let _ = v.paint_rect(flow_mark(ui.Rect.new(0.0, 0.0, drop, drop * 1.145), if a.deep() { a.flow.clock } else { a.time }, share.to_f32(), 0.0, -2.0, 0.0, 0.0, 0.0))
             }
         }
         v.spacer("s0", .Fill, .Fixed(8.0))
@@ -352,15 +384,8 @@ priv fn panel(a: App, mut v: ui.View<Msg>) {
             return
         }
         if a.bulk.review { bulk_review(a, mut v, inner); return }
-        v.row("source", ui.Box { w: .Fixed(inner), gap: 5.0, h: .Fixed(28.0) }) { mut v =>
-            // Only a machine with T3 Code has the third one. The counts then have no room.
-            let third = !d.workers.is_empty()
-            let each = if third { (inner - 10.0) / 3.0 } else { (inner - 5.0) * 0.5 }
-            v.button_box("cleanup", "Cleanup", .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Cleanup), .Show(.Cleanup))
-            v.button_box("trees", if third { "Worktrees" } else { "Worktrees  ${count_text(d.trees.len())}" }, .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Worktrees), .Show(.Worktrees))
-            if third { v.button_box("threads", "Threads", .Fixed(each), .Fixed(28.0), control(mut v, a.filters.shelf == .Threads), .Show(.Threads)) }
-        }
-        v.spacer("sourceGap", .Fill, .Fixed(10.0))
+        search(a, mut v, inner)
+        v.spacer("searchGap", .Fill, .Fixed(8.0))
         // What Git says about a worktree and its card need this room in a low window.
         if a.h >= 720.0 || a.picked.is_none() || a.filters.shelf == .Cleanup {
             range_filter(mut v, "Minimum size", inner, SIZE_LABELS, a.filters.size, true)
@@ -369,13 +394,14 @@ priv fn panel(a: App, mut v: ui.View<Msg>) {
         if a.filters.shelf == .Cleanup { categories(a, d, mut v, inner) } else if a.lists_threads() && a.picked.is_none() { categories(a, d, mut v, inner); v.spacer("checkGap", .Fill, .Fixed(8.0)); check_row(a, mut v, inner) } else { tree_panel(a, mut v, inner) }
         v.space()
         if a.picked is .Some(node) { card(a, d, node, mut v, inner) }
-        else if a.flow.open && !a.review && a.filters.shelf == .Cleanup { file_list(a, mut v, inner) }
+        else if a.deep() && !a.review && a.filters.shelf == .Cleanup { file_list(a, mut v, inner) }
         else {
-            if a.flow.open && a.filters.shelf == .Cleanup {
+            if a.deep() && a.filters.shelf == .Cleanup {
                 v.button_box("files", "Largest files", .Fixed(inner), .Fixed(24.0), control(mut v, false), .ReviewList)
                 v.spacer("listGap", .Fill, .Fixed(8.0))
             }
-            largest(a, d, mut v, inner)
+            selection(a, d, mut v, inner)
+            if !a.listed() { largest(a, d, mut v, inner) }
         }
     }
 }
@@ -386,7 +412,10 @@ priv fn tree_panel(a: App, mut v: ui.View<Msg>, w: f32) {
         let .Some(it) = a.item() else {
             if a.filters.thread is .Some(only) {
                 let t: view Thread = a.disk.threads[only.to_u64()]
-                v.button_box("threads", "‹ All threads", .Fixed(104.0), .Fixed(25.0), control(mut v, false), .Show(.Threads))
+                v.row("thread", ui.Box { gap: 6.0 }) { mut v =>
+                    v.button_box("threads", "‹ All threads", .Fixed(104.0), .Fixed(25.0), control(mut v, false), .Show(.Threads))
+                    open_thread(mut v, thread_link(t.machine, t.owner.id), .Fixed(130.0), 25.0, control(mut v, false))
+                }
                 v.spacer("titleGap", .Fill, .Fixed(4.0))
                 v.text("title", fit(mut v, t.owner.title, w, ui.Font.sized(14.0, ui.FACE_SEMIBOLD), .Middle), font(mut v, 14.0, ui.FACE_SEMIBOLD, 1.0))
                 v.text("state", fit(mut v, t.owner.about(), w, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), line)
@@ -503,14 +532,14 @@ priv fn rows_of(a: App, d: Disk) -> Vec<u64> {
 }
 
 /// How many kinds fit above the list or the card.
-priv fn kind_room(a: App) -> u64 { std.num.max((a.h - (if a.filters.shelf == .Threads { 466.0 } else if a.flow.open { 465.0 } else { 431.0 }) - (if a.picked.is_some() { 210.0 } else { 38.0 + a.page_size().to_f32() * 36.0 })) / 33.0, 1.0).to_u64() }
+priv fn kind_room(a: App) -> u64 { std.num.max((a.h - (if a.filters.shelf == .Threads { 466.0 } else if a.deep() { 465.0 } else { 431.0 }) - (if a.picked.is_some() { 210.0 } else if a.listed() { 40.0 } else { 38.0 + a.page_size().to_f32() * 36.0 })) / 33.0, 1.0).to_u64() }
 
 /// One row per kind. The red behind the row is its share of the largest kind.
 priv fn kinds(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
     let order = rows_of(a, d)
     if order.is_empty() { if !a.reading { v.text("none", "No matching folders here.", font(mut v, 13.0, ui.FACE_REGULAR, 0.62)) }; return }
     let most = std.num.max(d.sums[order[0]].bytes, 1u64).to_f64()
-    let threads = a.filters.shelf == .Threads
+    let threads = a.filters.shelf == .Threads && !a.reading
     v.col("kinds", ui.Box { gap: 4.0 }) { mut v =>
         for i in 0..order.len() {
             let row = order[i]
@@ -602,12 +631,11 @@ priv fn bulk_review(a: App, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
-    v.col("largest", ui.Box { gap: 1.0 }) { mut v =>
+/// What the last action did, and the folders that are checked for the next one.
+priv fn selection(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
+    v.col("checked", ui.Box { gap: 1.0 }) { mut v =>
         if a.note != "" { v.text("note", a.note, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8)); v.spacer("ns", .Fill, .Fixed(10.0)) }
-        let n = a.results.len()
-        if n == 0 { return }
-        if a.filters.shelf == .Cleanup && a.note == "" {
+        if a.filters.shelf == .Cleanup && a.note == "" && !a.results.is_empty() {
             v.row("selection", ui.Box { w: .Fixed(w), h: .Fixed(28.0), align: .Center, gap: 6.0 }) { mut v =>
                 if a.bulk.nodes.is_empty() {
                     v.text("help", if std.os.target_os() == 2 { "Select a folder to review in File Explorer" } else if d.is_remote() { "Read only · select a folder to inspect it" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
@@ -619,10 +647,18 @@ priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
                 }
             }
         }
+    }
+}
+
+/// The small list next to a map.
+priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
+    let n = a.results.len()
+    if n == 0 { return }
+    v.col("largest", ui.Box { gap: 1.0 }) { mut v =>
         let start = a.page * a.page_size()
         let end = std.num.min(start + a.page_size(), n)
         v.row("pager", ui.Box { w: .Fixed(w), align: .Center, gap: 5.0, h: .Fixed(32.0) }) { mut v =>
-            v.button_box("sort", if a.oldest { "Oldest first ↓" } else { "Largest first ↓" }, .Fixed(102.0), .Fixed(25.0), control(mut v, false), .Sort)
+            v.button_box("sort", match a.order { .Oldest => "Oldest first ↓", .Safe => "Safe first ↓", .Size => "Largest first ↓" }, .Fixed(102.0), .Fixed(25.0), control(mut v, false), .Sort(if a.order == .Size { .Oldest } else { .Size }))
             v.space()
             v.text("range", "${start + 1}–$end of ${count_text(n)}", font(mut v, 11.5, ui.FACE_MEDIUM, 0.65))
             if n > a.page_size() {
@@ -634,7 +670,7 @@ priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
             let ix = a.results[pos].to_u64()
             if a.lists_threads() {
                 let o: view Owner = d.threads[ix].owner
-                let safe = a.thread_safe.get(ix.to_u32()) ?? 0
+                let safe = a.safe_bytes(ix.to_u32())
                 let last = if safe > 0 { "${size_text(safe)} safe" } else { age_text(days_since(d.uses[ix].touched, d.now)) }
                 v.row_ix(ix, ui.Box { w: .Fixed(w), h: .Fixed(35.0) }) { mut v => entry(mut v, "thread$ix", w, o.title, "${o.about()}  ·  $last", d.uses[ix].bytes, .Choose(ix.to_u32())) }
                 continue
@@ -643,20 +679,27 @@ priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
             let can = d.can_trash(it.node)
             let room = if can { w - 28.0 } else { w }
             v.row_ix(ix, ui.Box { w: .Fixed(w), h: .Fixed(35.0), align: .Center, gap: 8.0 }) { mut v =>
-                if can {
-                    let checked = a.bulk.nodes.contains(it.node)
-                    let box = v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(ink(if checked { FRESH } else { 0x726065 }, 1.0)), bg: .Some(ink(if checked { FRESH } else { SOLID }, 1.0)), hover_bg: .Some(ink(if checked { 0xf02a43 } else { 0x523037 }, 1.0)), color: .Some(ink(BONE, 1.0)), font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), text_trim: .Cap, pad: ui.Insets.zero() })
-                    v.button_box("select", if checked { "✓" } else { "" }, .Fixed(20.0), .Fixed(20.0), box, .ToggleFolder(it.node))
-                }
+                if can { check_box(a, mut v, it.node) }
                 let known: Option<Verdict> = if a.reviews.get_view(it.node) is .Some(checked) { .Some(checked.verdict.clone()) } else { .None }
                 let status = if known is .Some(verdict) && verdict.level != .Safe { verdict.text() } else { "${if known.is_some() { Level.Safe.title() } else { d.label(it) }}  ·  ${age_text(it.age_days(d.now))}" }
-                entry(mut v, "entry$ix", room, title(d, it), status, d.size_of(it), if can && !a.bulk.nodes.is_empty() { .ToggleFolder(it.node) } else { .Pick(it.node) })
+                entry(mut v, "entry$ix", room, a.name_of(it), status, d.size_of(it), if can && !a.bulk.nodes.is_empty() { .ToggleFolder(it.node) } else { .Pick(it.node) })
             }
         }
     }
 }
 
-/// A row of the list: a name with something about it, and a size.
+priv fn check_box(a: App, mut v: ui.View<Msg>, node: u32) {
+    let checked = a.bulk.nodes.contains(node)
+    let box = v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(ink(if checked { FRESH } else { 0x726065 }, 1.0)), bg: .Some(ink(if checked { FRESH } else { SOLID }, 1.0)), hover_bg: .Some(ink(if checked { 0xf02a43 } else { 0x523037 }, 1.0)), color: .Some(ink(BONE, 1.0)), font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), text_trim: .Cap, pad: ui.Insets.zero() })
+    v.button_box("select", if checked { "✓" } else { "" }, .Fixed(20.0), .Fixed(20.0), box, .ToggleFolder(node))
+}
+
+/// Opens a thread in T3 Code. Nothing without a link.
+priv fn open_thread(mut v: ui.View<Msg>, link: str, w: ui.Sizing, h: f32, style: ui.StyleId) {
+    if link != "" { v.button_box("open", "Open in T3 Code", w, .Fixed(h), style, .OpenThread(link.clone())) }
+}
+
+/// A row of the small list: a name with something about it, and a size.
 priv fn entry(mut v: ui.View<Msg>, key: str, w: f32, name: str, about: str, bytes: u64, move msg: Msg) {
     v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(35.0), align: .Center, gap: 8.0, style: v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(LIFTED, 1.0)) }) }) { mut v =>
         v.on_click(move msg)
@@ -670,7 +713,7 @@ priv fn entry(mut v: ui.View<Msg>, key: str, w: f32, name: str, about: str, byte
 }
 
 /// What kind of folder an item is, for people.
-priv fn Disk.label(d: Disk, it: Item) -> str { if it.kind == .Tree && !d.is_linked(it.node) { "Thread folder" } else if it.kind == .Tree { "Git worktree" } else { it.kind.label() } }
+fn Disk.label(d: Disk, it: Item) -> str { if it.kind == .Tree && !d.is_linked(it.node) { "Thread folder" } else if it.kind == .Tree { "Git worktree" } else { it.kind.label() } }
 
 /// The thread that a cell of the map stands for, while the map shows those of several threads.
 priv fn App.thread_at(a: App, node: u32) -> Option<u64> {
@@ -684,7 +727,8 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
         let plain = v.style(ui.Style { radius: 8.0, font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), text_trim: .Cap, pad: ui.Insets.xy(2.0, 4.0), color: .Some(ink(BONE, 0.92)), bg: .Some(ink(0x332a2c, 1.0)), hover_bg: .Some(ink(0x453a3c, 1.0)) })
         let item = a.item()
         let kind = if item is .Some(it) { d.label(it) } else { "One large file" }
-        let name = if item is .Some(it) { title(d, it) } else { d.name(node) }
+        let name = if item is .Some(it) { a.name_of(it) } else { d.name(node) }
+        let link = a.link_of(node)
         v.row("title", ui.Box { w: .Fixed(w - 34.0), align: .Center }) { mut v =>
             v.text("kind", kind, font(mut v, 12.0, ui.FACE_MEDIUM, 0.72))
             v.space()
@@ -700,16 +744,18 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
         v.text("size", size_text(if item is .Some(it) { d.size_of(it) } else { d.bytes(node) }), font(mut v, 32.0, SERIF, 1.0))
         if item is .Some(it) {
             if !a.reading && it.kind != .Tree { v.text("age", "Last change ${age_text(it.age_days(d.now))}", font(mut v, 12.5, ui.FACE_REGULAR, 0.72)) }
-            let all = d.workers_of(node)
-            if !all.is_empty() {
-                let o: view Owner = d.threads[all[0]].owner
-                let who = fit(mut v, "${o.state.title()} thread${if all.len() > 1 { " and ${all.len() - 1} more" } else { "" }}: ${o.title}", w - 36.0, ui.Font.sized(12.5, ui.FACE_REGULAR), .Middle)
+            if d.front(node, a.filters.thread) is .Some(front) {
+                let o: view Owner = d.threads[front].owner
+                let others = d.workers_of(node).len() - 1
+                let more = if others > 0 { " and $others more" } else { "" }
+                let who = fit(mut v, if name == o.title { "${o.about()}$more" } else { "${o.state.title()} thread$more: ${o.title}" }, w - 36.0, ui.Font.sized(12.5, ui.FACE_REGULAR), .Middle)
                 v.text("who", who, font(mut v, 12.5, ui.FACE_REGULAR, 0.9))
             }
             v.text("back", if it.kind == .Tree { "Review only · no files will move" } else if d.bloat(node) == 0 { "Outside the current filters" } else { it.kind.remedy() }, font(mut v, 12.5, ui.FACE_REGULAR, 0.72))
         } else { v.text("back", "Leech cannot tell if you need it", font(mut v, 12.5, ui.FACE_REGULAR, 0.72)) }
         v.spacer("gap", .Fill, .Fixed(if a.h < 695.0 { 6.0 } else { 12.0 }))
         if a.note != "" { v.text("note", a.note, font(mut v, 12.0, ui.FACE_MEDIUM, 0.9)); v.spacer("ng", .Fill, .Fixed(8.0)) }
+        if link != "" && item is .Some(it) && it.kind == .Tree && d.is_remote() { open_thread(mut v, link, .Fixed(w - 34.0), 34.0, plain); return }
         if d.is_remote() { v.text("there", fit(mut v, "Run `leech report` on ${d.host} to clean up.", w - 36.0, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), font(mut v, 12.5, ui.FACE_MEDIUM, 0.9)); return }
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
             let can_trash = d.can_trash(node)
@@ -718,7 +764,9 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
                 let text = if a.reading { "Scanning…" } else if a.busy { "Moving…" } else if a.armed { "Confirm move to Trash" } else { "Move to Trash" }
                 v.button_box("drain", text, .Fixed(w - 34.0 - 84.0), .Fixed(34.0), red, .Drain)
             }
-            v.button_box("reveal", if can_trash { "Reveal" } else if std.os.target_os() == 2 { "Show in File Explorer" } else if std.os.linux() { "Show in Folder" } else { "Show in Finder" }, .Fixed(if can_trash { 76.0 } else { w - 34.0 }), .Fixed(34.0), plain, .Reveal)
+            let half = link != "" && !can_trash
+            v.button_box("reveal", if can_trash { "Reveal" } else if std.os.target_os() == 2 { "Show in File Explorer" } else if std.os.linux() { "Show in Folder" } else { "Show in Finder" }, .Fixed(if can_trash { 76.0 } else if half { (w - 42.0) * 0.46 } else { w - 34.0 }), .Fixed(34.0), plain, .Reveal)
+            if half { open_thread(mut v, link, .Fixed((w - 42.0) * 0.54), 34.0, plain) }
         }
     }
 }
