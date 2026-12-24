@@ -166,6 +166,11 @@ uint64_t ui_gpu_render(
     uint64_t flags
 );
 bool     ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+// Custom fragment pipelines for quads of kind UI_QUAD_MATERIAL_BASE + slot. `hlsl` is compiled behind
+// shaders.hlsl, so `fn` takes a QuadVOut and returns premultiplied colour. No source clears the slot.
+#define UI_QUAD_MATERIAL_BASE 64u
+#define UI_MAX_MATERIALS      8u
+bool     ui_gpu_register_material(UiGpu *g, uint32_t slot, const char *hlsl, size_t hlsl_len, const char *fn, size_t fn_len);
 uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
 void     ui_gpu_release_image(UiGpu *g, uint32_t image);
 bool     ui_gpu_upload_external_pixels(
@@ -256,6 +261,8 @@ UiWinSpaceAction ui_win_classify_space_key(uint32_t mods, bool altgr, bool kbd_o
 // Win32 UTF-8 <-> UTF-16 clipboard helpers (CF_UNICODETEXT), owned by host's HWND when windowed.
 bool     ui_win_clipboard_set_utf8(uint64_t host, const uint8_t *utf8, uint64_t len);
 uint64_t ui_win_clipboard_get_utf8(uint64_t host, uint8_t *out, uint64_t out_cap);
+// Same contract as blood_mac_register_material, with HLSL. Returns slot, or 0 when it does not compile.
+uint32_t blood_win_register_material(uint64_t host, uint32_t slot, const char *hlsl, uint64_t hlsl_len, const char *fn, uint64_t fn_len);
 // Returns D3D12 debug info-queue error count for a live window host (0 when debug layer inactive).
 uint64_t ui_win_debug_error_count(uint64_t host);
 // Creates an AddRef'd IRawElementProviderSimple* for a live host's UIA root (caller must Release).

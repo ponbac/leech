@@ -30,6 +30,7 @@
 
 #include <windows.h>
 #include <d3d12.h>
+#include <d3dcompiler.h>
 #include <dxgi1_6.h>
 #include <math.h>
 #include <stdio.h>
@@ -455,6 +456,13 @@ typedef struct TexSlot {
     bool            premul;
 } TexSlot;
 
+// Custom quad fragment material. The bytecode outlives a lost device; the pipeline does not.
+typedef struct MaterialSlot {
+    ID3DBlob            *vs;
+    ID3DBlob            *ps;
+    ID3D12PipelineState *pso;
+} MaterialSlot;
+
 struct UiGpu {
     UiWinShared                *shared;
     uint64_t                    dev_gen;
@@ -508,6 +516,7 @@ struct UiGpu {
     // Uploaded & external image slots.
     TexSlot                     images[MAX_IMAGES];
     TexSlot                     externals[UI_MAX_EXTERNAL];
+    MaterialSlot                materials[UI_MAX_MATERIALS];
 
     // Render targets: headless offscreen target OR swapchain backbuffers.
     ID3D12Resource             *target_tex;
@@ -909,8 +918,17 @@ static bool upload_rgba_to_tex(
     return true;
 }
 
+static ID3D12PipelineState *material_pso(UiGpu *g, const MaterialSlot *m) {
+    return make_pso(
+        g->shared->device, g->shared->root_sig,
+        ID3D10Blob_GetBufferPointer(m->vs), ID3D10Blob_GetBufferSize(m->vs),
+        ID3D10Blob_GetBufferPointer(m->ps), ID3D10Blob_GetBufferSize(m->ps), false
+    );
+}
+
 static void release_gpu_objects(UiGpu *g, bool skip_wait) {
     if (!skip_wait) wait_gpu_idle(g);
+    for (uint32_t i = 0u; i < UI_MAX_MATERIALS; i++) COM_RELEASE(g->materials[i].pso);
     drop_targets(g);
     release_swapchain(g);
     for (uint32_t i = 0u; i < MAX_IMAGES; i++) {
@@ -1018,6 +1036,11 @@ static bool create_gpu_objects(UiGpu *g) {
     if (!upload_rgba_to_tex(g, zero_px, 1u, 1u, 4u, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, &g->dummy_tex)) return false;
     write_tex_srv(dev, g->dummy_tex, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, srv_cpu(g, SRV_SLOT_DUMMY));
 
+    // 6. Pipelines of the registered materials, after a lost device. One that fails draws as a plain quad.
+    for (uint32_t i = 0u; i < UI_MAX_MATERIALS; i++) {
+        if (g->materials[i].ps) g->materials[i].pso = material_pso(g, &g->materials[i]);
+    }
+
     return configure_targets(g);
 }
 
@@ -1057,6 +1080,10 @@ void ui_gpu_destroy(UiGpu *g) {
         shared_release(g->shared, g->surf.prefer_warp);
         g->shared = NULL;
     }
+    for (uint32_t i = 0u; i < UI_MAX_MATERIALS; i++) {
+        COM_RELEASE(g->materials[i].ps);
+        COM_RELEASE(g->materials[i].vs);
+    }
     if (g->fence_ev) {
         CloseHandle(g->fence_ev);
         g->fence_ev = NULL;
@@ -1072,6 +1099,64 @@ void ui_gpu_destroy(UiGpu *g) {
     free(g->tris);
     free(g->quads);
     free(g);
+}
+
+// -----------------------------------------------------------------------------
+// Custom quad materials: HLSL compiled behind shaders.hlsl, as ui_metal_register_material does
+// -----------------------------------------------------------------------------
+static const char ui_shaders_hlsl[] = {
+#embed "shaders.hlsl"
+};
+
+static ID3DBlob *compile_hlsl(pD3DCompile compile, const char *src, size_t len, const char *entry, const char *target) {
+    ID3DBlob *code = NULL, *log = NULL;
+    HRESULT hr = compile(src, len, "material", NULL, NULL, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0u, &code, &log);
+    if (FAILED(hr)) {
+        fprintf(stderr, "ui d3d12: material %s does not compile (0x%08lx)\n%.*s\n", entry, (unsigned long)hr,
+                log ? (int)ID3D10Blob_GetBufferSize(log) : 0, log ? (const char *)ID3D10Blob_GetBufferPointer(log) : "");
+        COM_RELEASE(code);
+    }
+    COM_RELEASE(log);
+    return code;
+}
+
+bool ui_gpu_register_material(UiGpu *g, uint32_t slot, const char *hlsl, size_t hlsl_len, const char *fn, size_t fn_len) {
+    if (!g || slot == 0u || slot > UI_MAX_MATERIALS) return false;
+    MaterialSlot fresh = { 0 };
+    if (hlsl && hlsl_len > 0u) {
+        char entry[64];
+        if (!g->shared || !fn || fn_len == 0u || fn_len >= sizeof(entry) || hlsl_len > (8u << 20)) return false;
+        memcpy(entry, fn, fn_len);
+        entry[fn_len] = '\0';
+        // Part of Windows since 8.1. Never searched for next to the program, and never unloaded,
+        // because the bytecode blobs are its objects.
+        HMODULE dll = LoadLibraryExW(L"d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        pD3DCompile compile = dll ? (pD3DCompile)(void *)GetProcAddress(dll, "D3DCompile") : NULL;
+        size_t base = sizeof(ui_shaders_hlsl);
+        char *joined = compile ? malloc(base + 1u + hlsl_len) : NULL;
+        if (joined) {
+            memcpy(joined, ui_shaders_hlsl, base);
+            joined[base] = '\n';
+            memcpy(joined + base + 1u, hlsl, hlsl_len);
+            // A pipeline cannot mix DXIL and DXBC, so the vertex shader is compiled again too.
+            fresh.vs = compile_hlsl(compile, joined, base + 1u + hlsl_len, "quad_vs", "vs_5_0");
+            fresh.ps = fresh.vs ? compile_hlsl(compile, joined, base + 1u + hlsl_len, entry, "ps_5_0") : NULL;
+            free(joined);
+        }
+        if (fresh.ps) fresh.pso = material_pso(g, &fresh);
+        if (!fresh.pso) {
+            COM_RELEASE(fresh.ps);
+            COM_RELEASE(fresh.vs);
+            return false;
+        }
+    }
+    MaterialSlot *m = &g->materials[slot - 1u];
+    if (m->pso) wait_gpu_idle(g);
+    COM_RELEASE(m->pso);
+    COM_RELEASE(m->ps);
+    COM_RELEASE(m->vs);
+    *m = fresh;
+    return true;
 }
 
 bool ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) {
@@ -1184,13 +1269,22 @@ static void set_draw_cb(ID3D12GraphicsCommandList *cmd, uint32_t base_inst, uint
     ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, 4u, vals, 0u);
 }
 
+static ID3D12PipelineState *quad_kind_pso(const UiGpu *g, uint32_t kind) {
+    if (kind == 1u) return g->shared->vibrancy_pso;
+    if (kind > UI_QUAD_MATERIAL_BASE && kind <= UI_QUAD_MATERIAL_BASE + UI_MAX_MATERIALS) {
+        ID3D12PipelineState *pso = g->materials[kind - UI_QUAD_MATERIAL_BASE - 1u].pso;
+        if (pso) return pso;
+    }
+    return g->shared->quad_pso;
+}
+
 static void draw_quads(UiGpu *g, ID3D12GraphicsCommandList *cmd, uint32_t first, uint32_t count, uint32_t clip_cnt) {
     uint32_t i = first, end = first + count;
     while (i < end) {
-        bool is_vib = (g->quads[i].kind == 1u);
+        ID3D12PipelineState *pso = quad_kind_pso(g, g->quads[i].kind);
         uint32_t j = i + 1u;
-        while (j < end && (g->quads[j].kind == 1u) == is_vib) j++;
-        ID3D12GraphicsCommandList_SetPipelineState(cmd, is_vib ? g->shared->vibrancy_pso : g->shared->quad_pso);
+        while (j < end && quad_kind_pso(g, g->quads[j].kind) == pso) j++;
+        ID3D12GraphicsCommandList_SetPipelineState(cmd, pso);
         set_draw_cb(cmd, i, clip_cnt, 0u);
         ID3D12GraphicsCommandList_DrawInstanced(cmd, 6u, j - i, 0u, i);
         i = j;

@@ -1975,6 +1975,12 @@ uint64_t ui_win_set_cursor(uint64_t host, uint32_t cursor) {
     return 1uLL;
 }
 
+uint32_t blood_win_register_material(uint64_t host, uint32_t slot, const char *hlsl, uint64_t hlsl_len, const char *fn, uint64_t fn_len) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->gpu) return 0u;
+    return ui_gpu_register_material(s->gpu, slot, hlsl, (size_t)hlsl_len, fn, (size_t)fn_len) ? slot : 0u;
+}
+
 uint64_t ui_win_debug_error_count(uint64_t host) {
     BORROW_SHELL(s, host);
     if (!s || !s->gpu) return 0uLL;
