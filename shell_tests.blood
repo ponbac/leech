@@ -68,6 +68,7 @@ test "a folder of a Linux machine keeps the rules and the paths of Linux" {
 test "another Windows computer is not taken for a broken one" {
     let clear = "Leech cannot show the disk of another Windows computer"
     assert ssh_problem("'sh' är inte igenkänt som ett internt kommando,\r\nprogram eller kommandofil.\r\n") == clear
+    assert ssh_problem("Der Befehl \"sh\" ist entweder falsch geschrieben oder\r\nkonnte nicht gefunden werden.\r\n") == clear
     assert ssh_problem("sh : The term 'sh' is not recognized\r\n    + FullyQualifiedErrorId : CommandNotFoundException\r\n") == clear
     assert ssh_problem("me@far: Permission denied (publickey).\n") == "me@far: Permission denied (publickey)."
 }

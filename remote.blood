@@ -35,7 +35,7 @@ fn ssh_problem(stderr: str) -> str {
 
 /// Whether a shell of Windows answered that it knows no `sh`. The rest of that is in the language of the
 /// other machine.
-priv fn says_windows(stderr: str) -> bool { stderr.contains("CommandNotFoundException") || stderr.split("\n").any(|line: str| -> bool { line.starts_with("'sh' ") }) }
+priv fn says_windows(stderr: str) -> bool { stderr.contains("CommandNotFoundException") || stderr.split("\n").any(|line: str| -> bool { line.starts_with("'sh' ") || line.contains("\"sh\"") }) }
 
 /// `leech agent scan FOLDER` or `leech agent work`, which `ssh` runs on the other machine.
 fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume, Shell } {
