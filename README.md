@@ -106,7 +106,7 @@ Leech reads this from T3's database with `sqlite3` and never writes to it. The f
 
 The window can show the disks of machines that you reach with `ssh`, one or several at once. They are at the top, next to this one. Tick those that you want to see together. Every tab then has the folders, worktrees and threads of all of them, and the map has a tile for each machine.
 
-- **+** adds a machine: `dev-1`, `me@dev-1:~/dev` or `dev-1:/` for all of it. A folder of this computer, such as `~/dev`, takes the place of the one that is shown for it. **×** removes a machine from the list, once it is not ticked.
+- **+** adds a machine: `dev-1`, `me@dev-1:~/dev` or `dev-1:/` for all of it. A folder of this computer, such as `~/dev`, takes the place of the one that is shown for it. **×** takes a machine off the list. It is on those that are not ticked, and on all of them while the field of **+** is open.
 - A machine that is ready does not wait for the others. One that cannot be read says why, with **Try again**.
 - When Tailscale wants you to sign in first, Leech has a button that opens the page, and goes on after that.
 

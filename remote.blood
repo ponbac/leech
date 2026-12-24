@@ -25,10 +25,11 @@ priv fn agent_on(host: str, folder: str) -> std.sys.Command {
     cmd
 }
 
-priv fn ssh_problem(stderr: str) -> str {
-    let lines = stderr.trim().split("\n")
-    let last = lines[lines.len() - 1].trim()
-    if last == "" { "The connection ended" } else { one_line(last) }
+/// The last thing that `ssh` said. Never nothing, because that would mean that the scan is complete.
+fn ssh_problem(stderr: str) -> str {
+    let last = ""
+    for line in stderr.split("\n") { let text = one_line(line); if text != "" { last = move text } }
+    if last == "" { "The connection ended" } else { last }
 }
 
 /// `leech agent scan FOLDER`, which `ssh` runs on the other machine.
@@ -305,20 +306,21 @@ priv fn listen(mut ssh: std.sys.IoChild, mut said: std.bytes.Bytes, wait_ns: u64
     got
 }
 
-/// Where Tailscale wants the user to sign in, or nothing. No other link is ever offered, because the
+/// Where Tailscale wants the user to sign in now, or nothing. No other link is ever offered, because the
 /// other machine can write what it likes.
 fn sign_in_link(text: str) -> str {
     let start = "https://login.tailscale.com/a/"
     let lines = text.split("\n")
     // The rest of the last one can still be on its way.
     let _ = lines.pop() catch { NotFound {} => return "" }
+    let link = ""
     for line in lines {
         for word in line.trim().split(" ") {
             if !word.starts_with(start) || word.len() == start.len() || word.len() > start.len() + 64 { continue }
             let good = true
             for c in word[start.len()..word.len()].chars() { if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') { good = false } }
-            if good { return word.clone() }
+            if good { link = word.clone() }
         }
     }
-    ""
+    link
 }

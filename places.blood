@@ -44,15 +44,15 @@ fn place_named(text: str) -> Option<(str, str)> {
     if word == "" || word.starts_with("-") { .None } else { .Some((word.clone(), "~")) }
 }
 
-/// The places for the window: the ones in the file, with those that the user asked for ticked.
+/// The places for the window. When the user asked for some, those come first and only they are ticked.
 fn first_places(file: str, asked: Vec<(str, str)>, usual: str) -> Vec<Choice> {
     let out: Vec<Choice> = [Choice { host: "", folder: usual.clone(), on: false, slot: 0 }]
+    for (host, folder) in asked { let _ = put_place(mut out, host, folder, true) }
     for line in file.split("\n") {
         let on = line.starts_with("[x] ")
         if !on && !line.starts_with("[ ] ") { continue }
-        if place_named(line[4..line.len()].clone()) is .Some((host, folder)) { let _ = put_place(mut out, host, folder, on && asked.is_empty()) }
+        if place_named(line[4..line.len()].clone()) is .Some((host, folder)) && !asked.any(|p: (str, str)| -> bool { p.0 == host }) { let _ = put_place(mut out, host, folder, on && asked.is_empty()) }
     }
-    for (host, folder) in asked { let _ = put_place(mut out, host, folder, true) }
     if !out.any(|p: Choice| -> bool { p.on }) { out[0].on = true }
     out
 }
@@ -213,10 +213,11 @@ fn App.settle(mut a: App) {
     let live = want.is_empty()
     if live {
         for i in 0..a.places.len() {
-            if a.places[i].state != .Reading { continue }
+            if !a.places[i].on || a.places[i].state != .Reading { continue }
             if want.is_empty() || a.part_on(a.places[i].host).is_some() { want = [i] }
         }
     }
+    let was = a.reading
     a.reading = live && a.scanning()
     let hosts: Vec<str> = [a.places[i].host.clone() for i in want]
     let now: Vec<str> = [p.host.clone() for p in a.disk.parts]
@@ -243,6 +244,8 @@ fn App.settle(mut a: App) {
     a.renumber(before)
     let chosen = a.bulk.nodes.clone()
     a.fresh_map()
+    // The tab can be another one since the scan began.
+    if was && !a.reading && a.filters.active() { a.matches_only = true }
     if !a.reading { a.refilter() }
     for node in chosen { if a.disk.can_trash(node) { a.bulk.nodes.push(node) } }
     a.lay_out(true)

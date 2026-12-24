@@ -1693,17 +1693,26 @@ test "the file of the machines keeps what is ticked" {
     assert file_text(first_places("", [], "/")) == "[x] /\n"
     // The command line ticks only what it names.
     let all = first_places(file, [("dev-1", "~"), ("lap", "/x")], "/")
-    assert file_text(all) == "[ ] ~/.t3\n[ ] omarchy:/srv\n[x] dev-1:~\n[x] lap:/x\n"
+    assert file_text(all) == "[ ] ~/.t3\n[x] dev-1:~\n[x] lap:/x\n[ ] omarchy:/srv\n"
     for i in 0..all.len() { assert all[i].slot == i }
     // There are only so many readers.
     let most = ""
     for i in 0..20u64 { most.push("[x] host$i\n") }
     assert first_places(most, [], "/").len() == MOST_PLACES
+    // What the user asks for has its place first.
+    let all = first_places(most, [("new", "/srv")], "/")
+    assert all.len() == MOST_PLACES && all[1].host == "new" && all[1].on && !all[0].on && !all[2].on
+}
+
+test "a connection that ends always has a reason" {
+    for (said, why) in [("", "The connection ended"), ("no\r\nroute\r\n", "route"), ("no route\n\u{1b}\u{7}\n", "no route"), ("\u{7}", "The connection ended")] { assert ssh_problem(said) == why }
 }
 
 test "only a link of Tailscale is a place to sign in" {
     let good = "https://login.tailscale.com/a/1a2B3c"
     for text in ["# Tailscale SSH requires an additional check.\r\n# To authenticate, visit: $good\r\n", "$good\n"] { assert sign_in_link(text) == good }
+    // An older one does not work any more.
+    assert sign_in_link("https://login.tailscale.com/a/1\n$good\n") == good
     // The rest of a line can still be on its way.
     for text in ["", "visit: $good", "https://login.tailscale.com/a/\n", "$good/../x\n", "https://login.tailscale.com.evil.org/a/1\n", "http://login.tailscale.com/a/1\n", "x$good\n"] { assert sign_in_link(text) == "" }
 }
@@ -1772,6 +1781,9 @@ test "several machines are one disk with a folder for each" {
     a.act(.Go(5))
     assert a.found() == 40_000_000
     let _ = a.seen()
+    // All of a machine has a path too.
+    for p in mut a.disk.parts { p.place = "/" }
+    assert path_text(a, 1) == "/" && path_text(a, 5) == "far:/" && path_text(a, 6) == "far:/cache"
 }
 
 test "a tick shows and hides a machine without a new scan" {
@@ -1815,6 +1827,20 @@ test "a machine that is ready does not wait for the others" {
     a.act(.ToggleFolder(1))
     a.hears(1, [("cache", 50)], [])
     assert a.disk.parts.len() == 2 && a.bulk.nodes == [2] && a.disk.path(2) == "/x/cache" && a.calls().is_empty() && a.jobs.len() == 2
+    // Escape closes the field first.
+    a.act(.Typing(true))
+    a.act(.Up)
+    assert !a.typing && a.bulk.nodes == [2]
+}
+
+test "a tab that is chosen during a scan shows its matches, whichever machine is ready first" {
+    let a = App { places: first_places("[x] ~\n[x] far\n", [], "/") }
+    a.resize(1440.0, 900.0)
+    a.act(.Rescan)
+    a.hear(News { slot: 0, turn: a.turns[0], what: .Machine(machine()) })
+    a.act(.Show(.Worktrees))
+    a.hears(1, [("old", 40), ("own", 9)], [])
+    assert !a.reading && a.disk.parts[0].host == "far" && a.matches_only
 }
 
 test "a machine that fails says why and can be tried again" {
@@ -1897,6 +1923,19 @@ test "the plus opens a field that has the keys, and Enter adds the machine" {
     assert !a.typing && a.places.len() == 3 && a.places[2].host == "dev-1"
 }
 
+test "a machine can go off the list in the smallest window too" {
+    let a = App { places: first_places("[x] ~\n[x] far\n[ ] lap\n[ ] dev-1\n", [], "/") }
+    a.resize(900.0, 640.0)
+    a.act(.Typing(true))
+    let scene = ui.Scene.open<Msg>(4096, a.w, a.h)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    let x = 16.0 + 94.0 + 4.0 + 78.0 + 6.0 + 16.0
+    scene.input_with(mut a, .Down { x, y: 26.0 }, draw, react)
+    scene.input_with(mut a, .Up { x, y: 26.0 }, draw, react)
+    assert a.places.len() == 3 && a.places[1].host == "lap"
+}
+
 test "a window for one machine does not change the list" {
     let a = App { places: first_places("[x] ~\n", [("far", "~")], "/") }
     a.act(.Rescan)
@@ -1904,6 +1943,19 @@ test "a window for one machine does not change the list" {
     a.act(.Type("dev-1"))
     a.act(.AddPlace)
     assert a.places.len() == 3 && !a.jobs.any(|j: Job| -> bool { j is .Save { .. } })
+}
+
+test "a machine that is ready while a folder goes to the Trash comes in after that" {
+    let a = two_machines()
+    a.act(.Rescan)
+    a.hears(0, [("cache", 20)], [])
+    a.act(.Pick(1))
+    a.act(.Drain)
+    a.act(.Drain)
+    a.hears(1, [("cache", 50)], [])
+    assert a.busy && a.disk.parts.len() == 1
+    a.take(.Trashed { node: 1, problem: "no room" })
+    assert a.disk.parts.len() == 2 && a.note == "no room"
 }
 
 test "a folder in the Trash is gone from its machine too, and a check finds its worktree" {

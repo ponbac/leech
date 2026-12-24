@@ -240,11 +240,12 @@ pub fn App.take(mut a: App, move done: Done) {
         .Trashed { node, problem } => {
             if a.bulk.pending > 0 { a.folder_done(node, problem); return }
             a.busy = false
-            if problem != "" { a.note = move problem; return }
-            let bytes = a.disk.bytes(node)
-            a.remove(node)
-            a.note = "${size_text(bytes)} is in the Trash. Empty it to free the space."
-            a.after_trash(bytes)
+            if problem != "" { a.note = move problem } else {
+                let bytes = a.disk.bytes(node)
+                a.remove(node)
+                a.note = "${size_text(bytes)} is in the Trash. Empty it to free the space."
+                a.after_trash(bytes)
+            }
             a.settle()
         }
     }
@@ -441,6 +442,7 @@ fn App.filter_changed(mut a: App) {
 
 pub fn App.act(mut a: App, msg: Msg) {
     if a.bulk.pending > 0 { return }
+    if a.typing && msg == Msg.Up { a.typing = false; return }
     if !a.bulk.nodes.is_empty() {
         match msg {
             .Up => {
@@ -621,7 +623,6 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.go(node)
         }
         .Up => {
-            if a.typing { a.typing = false; return }
             if a.picked is .Some(_) { a.picked = .None; a.armed = false; a.note = ""; return }
             if a.filters.thread.is_some() { if !a.reading && !a.busy { a.all_threads() }; return }
             a.go(a.disk.parent(a.focus))

@@ -128,16 +128,21 @@ priv fn header(a: App, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-/// A machine that can be shown. A click ticks it, or takes the tick away.
+/// A machine that can be shown. A click ticks it, or takes the tick away. It can go off the list when
+/// it is not ticked, and in any case while the user adds another one.
 priv fn place_button(a: App, mut v: ui.View<Msg>, i: u64, w: f32) {
     let on = a.places[i].on
     let s = v.style(ui.Style { radius: 8.0, bg: .Some(ink(if on { 0x3a2429 } else { SOLID }, 1.0)), hover_bg: .Some(ink(if on { 0x46292f } else { LIFTED }, 1.0)) })
     v.row("place$i", ui.Box { w: .Fixed(w), h: .Fixed(38.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: s }) { mut v =>
         v.on_click(.Tick(i))
-        v.button_box("tick", if on { "✓" } else { "" }, .Fixed(16.0), .Fixed(16.0), tick_box(mut v, on, 11.5), .Tick(i))
-        // One that is not in the window can go off the list.
-        let extra = !on && a.places[i].host != "" && w > 90.0
-        let room = std.num.max(w - 40.0 - (if extra { 26.0 } else { 0.0 }), 0.0)
+        let there = a.places[i].host != ""
+        // Without much room the colour alone says whether it is ticked.
+        let wide = w > 90.0
+        let mark = wide || a.typing && there
+        if a.typing && there { v.button_box("forget", "×", .Fixed(16.0), .Fixed(16.0), tick_box(mut v, false, 11.5), .Forget(i)) }
+        else if wide { v.button_box("tick", if on { "✓" } else { "" }, .Fixed(16.0), .Fixed(16.0), tick_box(mut v, on, 11.5), .Tick(i)) }
+        let extra = !on && there && !a.typing && wide
+        let room = std.num.max(w - (if mark { 40.0 } else { 16.0 }) - (if extra { 26.0 } else { 0.0 }), 0.0)
         v.col("names", ui.Box { w: .Fixed(room), gap: 1.0 }) { mut v =>
             v.text("name", fit(mut v, machine_name(a.places[i].host), room, ui.Font.sized(12.5, ui.FACE_SEMIBOLD), .End), font(mut v, 12.5, ui.FACE_SEMIBOLD, if on { 1.0 } else { 0.7 }))
             v.text("about", fit(mut v, a.place_text(i), room, ui.Font.sized(10.5, ui.FACE_REGULAR), .End), font(mut v, 10.5, ui.FACE_REGULAR, 0.62))
@@ -413,10 +418,10 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-priv fn path_text(a: App, node: u32) -> str {
+fn path_text(a: App, node: u32) -> str {
     let .Some(p) = a.disk.part_of(node) else { return a.disk.name(node) }
     let below = a.disk.below(node)
-    p.on_host(if p.place == "/" { below } else { "${p.place}$below" })
+    p.on_host(if p.place == "/" && below != "" { below } else { "${p.place}$below" })
 }
 
 priv fn panel(a: App, mut v: ui.View<Msg>) {

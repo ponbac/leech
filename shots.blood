@@ -21,17 +21,19 @@ pub fn run(move app: leech.App, args: [str]) -> u8 needs { ui.WindowHost, leech.
     let _ = line.todo.send(leech.Reader { slot, turn, host, folder })
     let tape: Vec<Late> = []
     let start = std.perf.now_ns()
+    let failed = false
     scope {
         let work = fork { line.read_next() }
         loop {
             let news = try { line.news.recv()? } catch { std.sync.ChannelClosed {} => break }
             let end = news.what is .End(_)
-            if news.what is .End(problem) && problem != "" { std.sys.Stdio.eprintln("leech: $problem") }
+            if news.what is .End(problem) && problem != "" { failed = true; std.sys.Stdio.eprintln("leech: $problem") }
             tape.push(Late { at: std.perf.now_ns() - start, news: move news })
             if end { break }
         }
         work.join_ok()
     }
+    if failed { return 1 }
     tape.reverse()
     render(move app, move tape, std.num.parse_f64(args[0]) ?? 0.0, std.num.parse_f64(args[1]) ?? 0.0, if args.len > 2 { std.num.parse_f64(args[2]) ?? 1.0 } else { 1.0 }, if args.len > 3 { (std.num.parse_f64(args[3]) ?? 1.0).to_u64() } else { 1 }, if args.len > 4 { args[4] } else { "" })
 }
