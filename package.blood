@@ -2,14 +2,15 @@ Package {
     name: "leech"
     entry: "leech.main"
     ffi: Ffi {
-        symbols: ["blood_mac_register_material", "blood_linux_register_material", "leech_set_dock_icon", "leech_fonts", "getattrlistbulk", "statfs", "GetFileAttributesW", "CreateFileW", "GetFileInformationByHandleEx", "CloseHandle", "FindFirstFileW", "FindNextFileW", "FindClose", "GetLastError", "GetDiskFreeSpaceExW"]
+        symbols: ["blood_mac_register_material", "blood_linux_register_material", "leech_set_dock_icon", "leech_fonts", "getattrlistbulk", "statfs", "GetFileAttributesW", "CreateFileW", "GetFileInformationByHandleEx", "CloseHandle", "FindFirstFileW", "FindNextFileW", "FindClose", "GetLastError", "GetDiskFreeSpaceExW", "ShellExecuteW", "CoInitializeEx", "CoUninitialize", "ILCreateFromPathW", "ILFree", "SHOpenFolderAndSelectItems", "GetFinalPathNameByHandleW", "GetEnvironmentVariableW", "sqlite3_*", "memcpy"]
         macos: Link { c_sources: ["packaging/dock.m"], c_flags: ["-std=c23", "-fobjc-arc"], frameworks: ["AppKit"] }
         linux: Link { c_sources: ["linux/fonts.c"], c_flags: ["-std=c23"] }
+        windows: Link { c_sources: ["windows/link.c"] }
     }
     toolchain: "0.0.22"
     deps: [
         // The UI library of Blood 0.0.22, and shaders of our own on Linux. See the README of that branch.
-        Dep { name: "ui", source: .Git { url: "https://github.com/ponbac/leech.git", rev: "afd168114c701bce75576a56ecaf302e6bc10ee4", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-        Dep { name: "ui.tokens", source: .Git { url: "https://github.com/ponbac/leech.git", rev: "afd168114c701bce75576a56ecaf302e6bc10ee4", path: "pkg/ui/tokens" } }
+        Dep { name: "ui", source: .Git { url: "https://github.com/ponbac/leech.git", rev: "a7e3adaf0668498e771ae7147c86e3bf439da451", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Git { url: "https://github.com/ponbac/leech.git", rev: "a7e3adaf0668498e771ae7147c86e3bf439da451", path: "pkg/ui/tokens" } }
     ]
 }

@@ -217,14 +217,14 @@ priv fn search(a: App, mut v: ui.View<Msg>, w: f32) {
 priv fn root_name(d: Disk) -> str {
     if d.parts.len() != 1 { return d.name(0) }
     let p: view Source = d.parts[0]
-    if p.whole && std.os.target_os() != 2 { machine_name(p.host) } else { p.on_host(if p.place == "~" { "~" } else { d.name(0) }) }
+    if p.whole && !p.on_windows() { machine_name(p.host) } else { p.on_host(if p.place == "~" { "~" } else { d.name(0) }) }
 }
 
 /// The other machine in front of the text of a row, when there are several.
 fn App.prefix(a: App, host: str) -> str { if a.disk.parts.len() < 2 || host == "" { "" } else { "$host  ·  " } }
 
 /// A path as `ssh` names it, when it is on another machine.
-priv fn Source.on_host(p: Source, path: str) -> str { if p.host != "" { "${p.host}:$path" } else { path.clone() } }
+priv fn Source.on_host(p: Source, path: str) -> str { if p.host != "" { "${p.host}:$path" } else { as_shown(path) } }
 
 priv fn path_links(a: App, mut v: ui.View<Msg>, w: f32) {
     let end = a.focus
@@ -397,7 +397,7 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
         let left = "Red is what your tools can build or download again."
         if a.disk.denied > 0 && !a.reading {
             let count = count_text(a.disk.denied)
-            left = if std.os.target_os() == 2 { "Windows could not read all entries in $count folders." } else if !a.disk.parts.any(|p: Source| -> bool { !p.linux }) { "Could not read all entries in $count folders." } else { "macOS kept $count folders private. Full Disk Access shows them." }
+            left = if a.disk.parts.len() == 1 && a.disk.parts[0].on_windows() { "Windows could not read all entries in $count folders." } else if !a.disk.parts.any(|p: Source| -> bool { !p.linux && !p.on_windows() }) { "Could not read all entries in $count folders." } else { "macOS kept $count folders private. Full Disk Access shows them." }
         }
         let right = if a.reading || a.disk.parts.is_empty() { "" } else { "${count_text(a.disk.files)} files ${if a.disk.parts.len() > 1 { "on ${a.disk.parts.len()} machines" } else { "in ${fixed(a.took.to_f64(), 1)} s" }}" }
         // Describe the same target that a click opens.
@@ -427,7 +427,8 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
 fn path_text(a: App, node: u32) -> str {
     let .Some(p) = a.disk.part_of(node) else { return a.disk.name(node) }
     let below = a.disk.below(node)
-    p.on_host(if p.place == "/" && below != "" { below } else { "${p.place}$below" })
+    let place = if below != "" && p.place.ends_with("/") { p.place[0..p.place.len() - 1].clone() } else { p.place.clone() }
+    p.on_host("$place$below")
 }
 
 priv fn panel(a: App, mut v: ui.View<Msg>) {

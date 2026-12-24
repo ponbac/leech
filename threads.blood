@@ -39,9 +39,9 @@ pub fn Phase.title(p: Phase) -> str {
 @derive(std.Json) pub struct Agent { id: str, title: str, folder: str }
 
 /// Opens a thread in the T3 Code app, which also knows the threads of the machines that it is
-/// connected to. Nothing without the name of the machine, and on Windows, where Leech reads no threads.
+/// connected to. Nothing without the name of the machine.
 fn thread_link(machine: str, id: str) -> str {
-    if machine == "" || std.os.target_os() == 2 { return "" }
+    if machine == "" { return "" }
     let out = "t3code://threads/"
     std.enc.push_percent(mut out, machine, .Component)
     out.push("/")
@@ -52,11 +52,12 @@ fn thread_link(machine: str, id: str) -> str {
 /// Reads T3's own database, because no command of T3 says which folder a thread uses. The format
 /// is private to T3, so another version can make this fail. It then says so and guesses nothing.
 /// Without T3 there are no threads.
-fn read_threads(home: str) -> Result<Vec<Thread>, str> needs { std.sys.Process, std.sys.Fs } {
+fn read_threads(home: str) -> Result<Vec<Thread>, str> needs { std.sys.Process, std.sys.Fs, Shell } {
     let file = "$home/userdata/statev2.sqlite"
     if !(std.sys.Fs.exists(file) ?? true) { return .Ok { value: [] } }
-    let .Some(text) = ask("sqlite3", ["-batch", "-init", "/dev/null", "-readonly", "-cmd", ".timeout 2000", file, THREADS.clone()]) else {
-        return .Err { error: "Cannot read the threads of T3 Code. That needs sqlite3, and a version of T3 Code that Leech knows" }
+    let win = std.os.target_os() == 2
+    let .Some(text) = (if win { query_on_windows(file, THREADS) } else { ask("sqlite3", ["-batch", "-init", "/dev/null", "-readonly", "-cmd", ".timeout 2000", file, THREADS.clone()]) }) else {
+        return .Err { error: "Cannot read the threads of T3 Code. That needs ${if win { "" } else { "sqlite3, and " }}a version of T3 Code that Leech knows" }
     }
     let list = try { std.json.decode<Vec<Thread>>(text)? } catch { std.json.Bad { .. } => return .Err { error: "Cannot read the threads of this version of T3 Code" } }
     let machine = (std.sys.Fs.read_text("$home/userdata/environment-id") ?? "").trim().clone()
@@ -65,25 +66,30 @@ fn read_threads(home: str) -> Result<Vec<Thread>, str> needs { std.sys.Process, 
         t.machine = machine.clone()
         t.folders = real_folders(t.folders)
         t.roots = real_folders(t.roots)
-        for a in mut t.agents { a.folder = std.path.resolve(a.folder) ?? "" }
+        for a in mut t.agents { a.folder = real_folder(a.folder) ?? "" }
         t.agents.retain(|a: Agent| -> bool { a.folder != "" })
     }
     .Ok { value: move list }
 }
 
 /// The scan names a folder by its real path. One that is gone takes no space.
-priv fn real_folders(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+priv fn real_folders(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs, Shell } {
     let out: Vec<str> = []
     for p in paths {
-        let real = try { std.path.resolve(p)? } catch { std.sys.IoError { .. } => continue }
+        let .Some(real) = real_folder(p) else { continue }
         if !out.contains(real) { out.push(real) }
     }
     out
 }
 
+/// T3 on Windows writes `C:\Users\Me`, and a scan has `C:/Users/me` when the disk does.
+priv fn real_folder(path: str) -> Option<str> needs { std.sys.Fs, Shell } {
+    if std.os.target_os() == 2 { windows_real(path) } else { try { .Some(std.path.resolve(path)?) } catch { std.sys.IoError { .. } => .None } }
+}
+
 /// The threads of `home` that work below `root`. A scan is worth it without them, so an error is no
 /// more than none. Their pull requests are only for a check, which reads the threads again.
-fn threads_below(home: str, root: str) -> Vec<Thread> needs { std.sys.Process, std.sys.Fs } {
+fn threads_below(home: str, root: str) -> Vec<Thread> needs { std.sys.Process, std.sys.Fs, Shell } {
     let .Ok { value: list } = read_threads(home) else { return [] }
     let at = short_name(root)
     for t in mut list {
@@ -101,7 +107,7 @@ fn Owner.about(o: Owner) -> str { "${o.state.title()}${if o.project == "" { "" }
 /// The folder that T3 keeps its worktrees and its data in.
 fn t3_home() -> str needs { std.sys.Env } {
     let set = std.sys.Env.var("T3CODE_HOME") ?? ""
-    if set == "" { "${home_folder()}/.t3" } else { set }
+    if set == "" { "${home_folder()}/.t3" } else { with_slashes(set) }
 }
 
 /// Titles as the window and a terminal can show them.
@@ -170,7 +176,7 @@ with t as (
   group by top
 ), agents as (
   select top, json_group_array(json_object('id', thread_id, 'title', title, 'folder', path)) filter (where thread_id <> top) list
-  from (select top, thread_id, title, path, min(iif(thread_id = top, '', created_at)) from work where path is not null and path not in roots group by top, path)
+  from (select top, thread_id, title, path, min(case when thread_id = top then '' else created_at end) from work where path is not null and path not in roots group by top, path)
   group by top
 ), live as (
   select distinct top from t join orchestration_v2_projection_runs r using (thread_id) where r.completed_at is null

@@ -117,4 +117,4 @@ $fileRoot = Join-Path $modules 'bundle.js'
 $bad = Start-Process $exe -ArgumentList "`"$fileRoot`" --time" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$ir/file-root.out" -RedirectStandardError "$ir/file-root.err"
 if (!$bad.WaitForExit(30000)) { $bad.Kill(); throw 'Timed out rejecting a file root' }
 if ($bad.ExitCode -ne 1 -or (Get-Item "$ir/file-root.out").Length -ne 0 -or
-    [IO.File]::ReadAllText("$ir/file-root.err").Trim() -cne "leech: $($fileRoot.Replace('\','/')) is not a folder") { throw 'Expected a file-root argument error' }
+    [IO.File]::ReadAllText("$ir/file-root.err").Trim() -cne "leech: $fileRoot is not a folder") { throw 'Expected a file-root argument error' }

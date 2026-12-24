@@ -43,10 +43,10 @@ fn place_named(text: str) -> Option<(str, str)> {
     let word = text.trim()
     // Each place is one line of the file.
     if !is_plain(word) { return .None }
-    if word.starts_with("/") || word.starts_with("~") { return .Some(("", word.clone())) }
+    if word.starts_with("/") || word.starts_with("~") || std.os.target_os() == 2 && (names_drive(word) || word.starts_with("\\")) { return .Some(("", word.clone())) }
     if remote_of(word) is .Some(found) { return if found.0.contains(" ") { .None } else { .Some(found) } }
     if word.contains(" ") { return .None }
-    for bad in ["/", ":"] { if word.contains(bad) { return .None } }
+    for bad in ["/", "\\", ":"] { if word.contains(bad) { return .None } }
     // One letter would be a drive of Windows in the file.
     if word.len() < 2 || word.starts_with("-") { .None } else { .Some((word.clone(), "~")) }
 }
@@ -173,13 +173,15 @@ fn App.place_text(a: App, i: u64) -> str {
     let p: view Choice = a.places[i]
     let shown = a.part_on(p.host)
     match p.state {
-        .Off => p.folder.clone()
+        .Off => p.typed()
         .Failed => "Failed"
         .Waiting => if p.link != "" { "Sign in" } else { "Connecting…" }
         .Reading => "${count_text(if shown.is_some() { a.disk.files } else { p.disk.files })} files…"
-        .Ready => "${size_text(if shown is .Some(q) { a.disk.bytes(q.node) } else { p.disk.bytes(0) })} · ${p.folder}"
+        .Ready => "${size_text(if shown is .Some(q) { a.disk.bytes(q.node) } else { p.disk.bytes(0) })} · ${p.typed()}"
     }
 }
+
+priv fn Choice.typed(p: Choice) -> str { if p.host == "" { as_shown(p.folder) } else { p.folder.clone() } }
 
 /// Takes a machine off the list.
 fn App.forget(mut a: App, i: u64) {

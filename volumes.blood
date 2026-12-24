@@ -52,7 +52,7 @@ fn name_in(root: str, path: str) -> str { if within(root, DATA) && !within(path,
 fn short_name(path: str) -> str { if path == DATA { "/" } else if within(path, DATA) { path[DATA.len()..path.len()].clone() } else { path.clone() } }
 
 /// Whether `path` is `folder` or below it.
-fn within(path: str, folder: str) -> bool { folder == "/" || path.starts_with(folder) && (path.len() == folder.len() || path.byte(folder.len()) == '/') }
+fn within(path: str, folder: str) -> bool { path.starts_with(folder) && (path.len() == folder.len() || folder.ends_with("/") || path.byte(folder.len()) == '/') }
 
 /// The disk that holds `root`, followed by the disks mounted below it. A folder that is visible
 /// twice, through a bind mount, counts only at the mount that shows the most of its volume.

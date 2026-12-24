@@ -13,13 +13,13 @@ priv fn greeting() -> str { "$HELLO$PROTOCOL\n" }
 fn remote_of(word: str) -> Option<(str, str)> {
     let at = try { std.text.find(word, ":")? } catch { NotFound {} => return .None }
     let host = word[0..at].clone()
-    if at < 2 || host.contains("/") || host.starts_with("-") { return .None }
+    if at < 2 || host.contains("/") || host.contains("\\") || host.starts_with("-") { return .None }
     .Some((host, if at + 1 == word.len() { "/" } else { word[at + 1..word.len()].clone() }))
 }
 
 /// `ssh` never asks for anything, because Leech has no terminal to ask in.
-priv fn agent_on(host: str, what: str) -> std.sys.Command {
-    let cmd = std.sys.command("ssh")
+priv fn agent_on(host: str, what: str) -> std.sys.Command needs { std.sys.Fs, Shell } {
+    let cmd = std.sys.command(program("ssh"))
     // `ssh` on a Mac does not know where Homebrew puts `gh`.
     let script = "PATH=\"$$HOME/.local/bin:$$PATH:/opt/homebrew/bin:/usr/local/bin\"; exec leech agent $what"
     for a in ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", host.clone(), "sh -c ${std.os.shell_quote(script)}"] { std.sys.arg(mut cmd, a) }
@@ -30,11 +30,16 @@ priv fn agent_on(host: str, what: str) -> std.sys.Command {
 fn ssh_problem(stderr: str) -> str {
     let last = ""
     for line in stderr.split("\n") { let text = one_line(line); if text != "" { last = move text } }
-    if last == "" { "The connection ended" } else { last }
+    if says_windows(stderr) { "Leech cannot show the disk of another Windows computer" } else if last == "" { "The connection ended" } else { last }
 }
 
+/// Whether a shell of Windows answered that it knows no `sh`. The rest of that is in the language of the
+/// other machine.
+priv fn says_windows(stderr: str) -> bool { stderr.contains("CommandNotFoundException") || stderr.split("\n").any(|line: str| -> bool { line.starts_with("'sh' ") || line.contains("\"sh\"") }) }
+
 /// `leech agent scan FOLDER` or `leech agent work`, which `ssh` runs on the other machine.
-fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume } {
+fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume, Shell } {
+    if std.os.target_os() == 2 { std.sys.Stdio.eprintln("Leech cannot show the disk of another Windows computer"); return 1 }
     if args.len == 1 && args[0] == "work" { return work_for_window() }
     if args.len != 2 || args[0] != "scan" { std.sys.Stdio.eprintln("leech: `leech agent` is for a Leech on another machine"); return 2 }
     let m = match this_machine(args[1], home_folder()) { .Ok { value } => value, .Err { error } => { std.sys.Stdio.eprintln(error); return 1 } }
@@ -57,7 +62,7 @@ fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs
 }
 
 /// Says hello, and then does the task that the window sends. Half a task is none.
-priv fn work_for_window() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+priv fn work_for_window() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, Shell } {
     if !send(std.bytes.of_str(greeting()).view_of()) { return 1 }
     let .Some(task) = asked() else { std.sys.Stdio.eprintln("leech: the task did not arrive"); return 1 }
     if task.run(t3_home(), |did| if did is .Some(d) { send_frame(std.bytes.of_str(std.json.encode(d)).view_of()) } else { true }) && send([0, 0, 0, 0]) { 0 } else { 1 }
@@ -267,7 +272,7 @@ priv fn Reader.tell(r: Reader, l: Line, move what: Heard) { let _ = l.news.send(
 
 /// Reads the next place or does its task, here or on another machine, and returns when the window has
 /// all of it.
-fn Line.read_next(l: Line) needs { std.tasks.Tasks, std.os.Libc, Folder, Volume, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process } {
+fn Line.read_next(l: Line) needs { std.tasks.Tasks, std.os.Libc, Folder, Volume, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, Shell } {
     let r = try { l.todo.recv()? } catch { std.sync.ChannelClosed {} => return }
     if !r.wanted(l) { return }
     let asked = false
@@ -276,13 +281,13 @@ fn Line.read_next(l: Line) needs { std.tasks.Tasks, std.os.Libc, Folder, Volume,
 }
 
 /// Does its task on this machine.
-priv fn Reader.work(r: Reader, l: Line) -> str needs { std.tasks.Tasks, std.os.Libc, std.sys.Process, std.sys.Fs } {
+priv fn Reader.work(r: Reader, l: Line) -> str needs { std.tasks.Tasks, std.os.Libc, std.sys.Process, std.sys.Fs, Shell } {
     if r.task is .Some(t) { let _ = t.run(l.t3, |did| { if did is .Some(d) { r.tell(l, .Did(d.clone())) }; r.wanted(l) }) }
     ""
 }
 
 /// Says why the scan is not complete, or nothing.
-priv fn Reader.read(r: Reader, l: Line) -> str needs { std.tasks.Tasks, std.os.Libc, Folder, Volume, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process } {
+priv fn Reader.read(r: Reader, l: Line) -> str needs { std.tasks.Tasks, std.os.Libc, Folder, Volume, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, Shell } {
     let m = match this_machine(r.folder, l.home) { .Ok { value } => value, .Err { error } => return error }
     r.tell(l, .Machine(m.clone()))
     r.tell(l, .Batch(Batch { threads: threads_below(l.t3, m.root), ..Batch.new() }))
@@ -302,7 +307,7 @@ priv const PATIENCE: u64 = 180_000_000_000
 
 /// Says why the scan or the task is not complete, or nothing. `asked` is whether the other machine can
 /// know what it had to do.
-priv fn Reader.follow(r: Reader, l: Line, mut asked: bool) -> str needs { std.sys.Clock, std.sys.Process } {
+priv fn Reader.follow(r: Reader, l: Line, mut asked: bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Shell } {
     let arrived = Arrived { now: seconds_now() }
     let request = std.bytes.Bytes.new()
     if r.task is .Some(t) {

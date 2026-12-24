@@ -157,7 +157,7 @@ fn Totals.add(mut t: Totals, level: Level, bytes: u64) {
 /// Enough to keep the disk busy with Git's small reads.
 const CHECKS: u64 = 16
 
-pub fn run_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume } {
+pub fn run_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume, Shell } {
     // `help report` is `report --help`.
     let words = args.clone()
     if words[0] == "help" { words = args.view_of()[1..args.len()].to_vec(); words.push("--help") }
@@ -179,7 +179,7 @@ pub fn run_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         }
         .Threads { path, json, online, find, level, limit } => {
             let threads = match read_threads(t3_home()) { .Ok { value } => value, .Err { error } => { std.sys.Stdio.eprintln("leech: $error"); return 1 } }
-            if threads.is_empty() { std.sys.Stdio.eprintln("leech: T3 Code has no threads with a folder of their own in ${t3_home()}"); return 1 }
+            if threads.is_empty() { std.sys.Stdio.eprintln("leech: T3 Code has no threads with a folder of their own in ${as_shown(t3_home())}"); return 1 }
             let .Some(d) = scanned(path ?? t3_home(), threads) else { return 1 }
             let r = thread_report(d, online)
             if find is .Some(text) { r.threads.retain(|u: ThreadUse| -> bool { u.thread is .Some(o) && o.has(text) }) }
@@ -196,22 +196,22 @@ priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
 }
 
 /// Everything below the path that the user typed, or nothing and a message.
-priv fn scanned(path: str, threads: Vec<Thread>) -> Option<Disk> needs { std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder } {
-    let root = absolute(path)
-    if !(std.sys.Fs.exists(root) ?? false) { std.sys.Stdio.eprintln("leech: $root does not exist"); return .None }
+priv fn scanned(path: str, threads: Vec<Thread>) -> Option<Disk> needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Shell } {
+    let root = absolute(path, home_folder())
+    if !(std.sys.Fs.exists(root) ?? false) { std.sys.Stdio.eprintln("leech: ${as_shown(root)} does not exist"); return .None }
     let d = Disk.new(real_root(root), seconds_now())
     d.threads = threads.clone()
     d.read()
     d.finish()
-    if (d.nodes[0].marks & DENIED) != 0 && d.nodes.len() == 1 { std.sys.Stdio.eprintln("leech: cannot read $root"); return .None }
+    if (d.nodes[0].marks & DENIED) != 0 && d.nodes.len() == 1 { std.sys.Stdio.eprintln("leech: cannot read ${as_shown(root)}"); return .None }
     .Some(move d)
 }
 
-fn report(d: Disk, min: u64, older: u64) -> Report needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Volume } {
+fn report(d: Disk, min: u64, older: u64) -> Report needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Volume, Shell } {
     let mounts = linux_disks(d.root())
     let volumes: Vec<Drive> = []
     for m in one_per_pool(mounts) { let s = space_at(m.path); volumes.push(Drive { device: m.disk(), path: m.path.clone(), total: s.total, free: s.free }) }
-    if mounts.is_empty() { let s = space_of(d.root()); volumes.push(Drive { device: "", path: d.root().clone(), total: s.total, free: s.free }) }
+    if mounts.is_empty() { let s = space_of(d.root()); volumes.push(Drive { device: "", path: as_shown(d.root()), total: s.total, free: s.free }) }
 
     let totals = Totals {}
     let items: Vec<Found> = []
@@ -234,7 +234,7 @@ fn report(d: Disk, min: u64, older: u64) -> Report needs { std.sys.Process, std.
     let found = std.tasks.for_n_bounded(picked.len(), CHECKS, |i: u64| -> Found {
         let it = picked[i]
         let path = usual_path(d.path(it.node))
-        Found { path, kind: it.kind.slug(), label: it.kind.label(), bytes: d.bytes(it.node), days: it.age_days(d.now), verdict: judge_item(d, it, path, git_says(path)), device: holder(mounts, path) }
+        Found { path: as_shown(path), kind: it.kind.slug(), label: it.kind.label(), bytes: d.bytes(it.node), days: it.age_days(d.now), verdict: judge_item(d, it, path, git_says(path)), device: holder(mounts, path) }
     })
     for f in move found { items.push(move f) }
     items.sort_by { (a: Found, b: Found) -> Ordering => b.bytes.cmp(a.bytes) }
@@ -245,7 +245,7 @@ fn report(d: Disk, min: u64, older: u64) -> Report needs { std.sys.Process, std.
     let trees = Total {}
     for it in d.items { if it.kind == .Tree && d.is_linked(it.node) { trees.count += 1; trees.bytes += d.size_of(it) } }
     Report {
-        schema: SCHEMA, root: usual_path(d.root()), bytes: d.bytes(0), files: d.files, unreadable: d.denied, volumes, totals, items
+        schema: SCHEMA, root: as_shown(usual_path(d.root())), bytes: d.bytes(0), files: d.files, unreadable: d.denied, volumes, totals, items
         folders: d.heavy(), large_files: d.large(min, older, taken), worktrees: trees, docker: docker(d.root(), mut notes), notes
     }
 }
@@ -318,7 +318,7 @@ priv fn ask(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process
     output(cmd)
 }
 
-fn tree_report(d: Disk, online: bool, threads: Result<Vec<Thread>, str>) -> TreeReport needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+fn tree_report(d: Disk, online: bool, threads: Result<Vec<Thread>, str>) -> TreeReport needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Shell } {
     let trees: Vec<Item> = []
     for it in d.items { if it.kind == .Tree && d.is_linked(it.node) { trees.push(it) } }
     let found = std.tasks.for_n_bounded(trees.len(), CHECKS, |i: u64| -> Tree {
@@ -329,12 +329,12 @@ fn tree_report(d: Disk, online: bool, threads: Result<Vec<Thread>, str>) -> Tree
         if online && (r.local == .Clean || r.local == .Ignored) && r.held == "" && !r.main { r.ask_github(path) }
         r.ask_threads(threads, path)
         let verdict = judge_tree(d, it, path, r)
-        Tree { path, branch: r.branch.clone(), bytes: d.size_of(it), days: it.age_days(d.now), verdict, local: r.local, pushed: r.remote.has_head() || r.pull.state == .Merged, pull_request: r.pull, threads: owners(threads, path) }
+        Tree { path: as_shown(path), branch: r.branch.clone(), bytes: d.size_of(it), days: it.age_days(d.now), verdict, local: r.local, pushed: r.remote.has_head() || r.pull.state == .Merged, pull_request: r.pull, threads: owners(threads, path) }
     })
     let totals = Totals {}
     for t in found { totals.add(t.verdict.level, t.bytes) }
     found.sort_by { (a: Tree, b: Tree) -> Ordering => b.bytes.cmp(a.bytes) }
-    TreeReport { schema: SCHEMA, root: usual_path(d.root()), online, totals, worktrees: found }
+    TreeReport { schema: SCHEMA, root: as_shown(usual_path(d.root())), online, totals, worktrees: found }
 }
 
 priv fn owners(threads: Result<Vec<Thread>, str>, path: str) -> Vec<Owner> {
@@ -351,13 +351,13 @@ priv fn Owner.named(o: Owner) -> str { if o.project == "" { "" } else { "${o.pro
 fn Owner.has(o: Owner, text: str) -> bool { std.text.lower("${o.title}\n${o.project}\n${o.id}").contains(std.text.lower(text)) }
 
 /// The worktrees below `d` by thread, and the other folders that threads work in.
-fn thread_report(d: Disk, online: bool) -> ThreadReport needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+fn thread_report(d: Disk, online: bool) -> ThreadReport needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Shell } {
     let TreeReport { totals, worktrees, root, .. } = tree_report(d, online, .Ok { value: d.threads.clone() })
     let uses: Vec<ThreadUse> = []
     for t in d.threads { uses.push(ThreadUse { thread: .Some(t.owner.clone()) }) }
     let nobody = ThreadUse { thread: .None }
     for t in move worktrees {
-        let mine = users(d.threads, t.path, true)
+        let mine = users(d.threads, with_slashes(t.path), true)
         for i in mine { uses[i].totals.add(t.verdict.level, t.bytes); uses[i].worktrees.push(t.clone()) }
         if mine.is_empty() { nobody.totals.add(t.verdict.level, t.bytes); nobody.worktrees.push(move t) }
     }
@@ -458,7 +458,7 @@ priv fn Disk.large(d: Disk, min: u64, older: u64, taken: std.Set<u32>) -> Vec<La
 }
 
 priv fn Disk.large_at(d: Disk, node: u32) -> Large needs { std.sys.Fs } {
-    Large { path: usual_path(d.path(node)), bytes: d.bytes(node), days: days_since(d.nodes[node.to_u64()].newest, d.now) }
+    Large { path: as_shown(usual_path(d.path(node))), bytes: d.bytes(node), days: days_since(d.nodes[node.to_u64()].newest, d.now) }
 }
 
 priv const LEVELS: [Level; 3] = [.Safe, .Review, .Keep]

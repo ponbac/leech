@@ -5,6 +5,7 @@ on:
     paths: &windows_paths
       - '*.blood'
       - package.lock
+      - 'windows/**'
       - tools/windows.ps1
       - .github/workflows/windows.yml
   pull_request:
