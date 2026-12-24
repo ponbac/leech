@@ -316,6 +316,7 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<st
 pub fn open_window(w: f32, h: f32, mode: ui.SurfaceMode) -> ui.Window needs { ui.WindowHost, Skin } {
     if std.os.linux() { Skin.fonts() }
     let sh = ui.Window.open(w, h, "Leech", ui.tokens.Theme.Dark, mode)
-    let _ = if std.os.linux() { sh.font(SERIF, "Leech Serif", 0) } else if std.os.target_os() == 2 { sh.font(SERIF, "C:/Windows/Fonts/georgia.ttf", 0) } else { sh.font(SERIF, SERIF_FILE, 2) }
+    if std.os.target_os() == 2 { if sh.is_open() { Skin.windows_fonts(sh.core.host_handle(), SERIF.to_u32()) }; return sh }
+    let _ = if std.os.linux() { sh.font(SERIF, "Leech Serif", 0) } else { sh.font(SERIF, SERIF_FILE, 2) }
     sh
 }

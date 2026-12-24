@@ -1,0 +1,49 @@
+/// The shaders of `liquid.blood` for Windows. HLSL shares most of its syntax with Metal, so this
+/// makes them from the Metal text, and a change to one is a change to both. The UI library compiles
+/// them behind its own HLSL, which declares `quads`, `clips` and the helpers.
+namespace leech
+
+/// The names that differ. The UI library packs half floats into integers, so `LeechQuad` has the
+/// fields of the Metal quad.
+priv const HLSL_HEAD: str = """
+#define mix lerp
+#define fract frac
+#define clip_reject clipped
+#define constant static const
+#define fragment
+#define quad_over(c) (c)
+struct LeechQuad { float4 rect; float4 clip; uint flags; float4 radii; float4 border; float4 fill; float4 second_ink; };
+LeechQuad leech_quad(uint i) {
+    QuadInst raw = quads[i];
+    LeechQuad q;
+    q.rect = raw.rect;
+    q.clip = raw.clip;
+    q.flags = raw.flags;
+    q.radii = unpack_f16x4(raw.radii);
+    q.border = unpack_f16x4(raw.border);
+    q.fill = unpack_f16x4(raw.fill);
+    q.second_ink = unpack_f16x4(raw.second_ink);
+    return q;
+}
+"""
+
+priv const METAL_ENTRY: str = """
+(
+    QuadVOut in [[stage_in]], device const QuadInst *quads [[buffer(0)]], constant FrameUniforms &u [[buffer(1)]],
+    device const ClipRect *clips [[buffer(2)]], constant float2 &target_px [[buffer(4)]]
+) {
+    device const QuadInst &q = quads[in.iid];
+"""
+
+/// Metal blends with a second output, which holds the alpha of the colour, or 0 for light that only
+/// adds. The one output here is blended by its own alpha, and that gives the same.
+fn hlsl(metal: str) -> str {
+    let out = metal.clone()
+    for (from, to) in [
+        (METAL_ENTRY.trim(), "(QuadVOut inp) : SV_Target0 {\n    LeechQuad q = leech_quad(inp.iid);")
+        ("QuadFOut { float4(c, 0.0f), float4(0.0f) }", "float4(c, 0.0f)"), ("QuadFOut ", "float4 ")
+        ("frag_pt(in.pos, u.viewport_pt, target_px, u.scale)", "inp.pt"), ("in.pos", "inp.pos"), ("u.scale", "scale")
+        ("float3(0)", "float3(0, 0, 0)"), ("discard_fragment()", "discard")
+    ] { out = std.text.replace(out, from, to) }
+    "$HLSL_HEAD$out"
+}

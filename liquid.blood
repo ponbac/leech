@@ -1,6 +1,6 @@
-/// The Metal shaders of the map; `wgsl.blood` has the same ones for Linux. The UI library compiles
-/// them behind its own quad shader, whose inputs they share: one quad per vessel, with the state of
-/// the liquid in the quad's colours.
+/// The Metal shaders of the map. `wgsl.blood` has the same ones for Linux, and `direct3d.blood` makes
+/// those for Windows from them. The UI library compiles them behind its own quad shader, whose
+/// inputs they share: one quad per vessel, with the state of the liquid in the quad's colours.
 namespace leech
 
 pub const VESSEL: u32 = 1
@@ -14,8 +14,11 @@ extern service Skin {
     /// Returns `slot`, or 0 when the shader does not compile.
     @target(os: "macos") fn register(host: u64, slot: u32, source: [u8], entry: [u8]) -> u32 = "blood_mac_register_material";
     @target(os: "linux") fn register_wgsl(host: u64, slot: u32, source: [u8], entry: [u8]) -> u32 = "blood_linux_register_material";
+    @target(os: "windows") fn register_hlsl(host: u64, slot: u32, @ptr source: [u8], source_len: u64, @ptr entry: [u8], entry_len: u64) -> u32 = "blood_win_register_material";
     /// Gives this process the fonts that stand in for the Mac's. Call it before the window opens.
     @target(os: "linux") fn fonts() = "leech_fonts";
+    /// The same for Windows, which needs the open window. The serif face goes into `serif`.
+    @target(os: "windows") fn windows_fonts(host: u64, serif: u32) = "leech_windows_fonts";
 }
 
 /// False when the machine cannot run the shaders. The map then shows flat boxes.
@@ -28,7 +31,11 @@ pub fn dress_flow(sh: ui.Window) -> bool needs { Skin } { material(sh, FLOW, "fl
 priv fn material(sh: ui.Window, slot: u32, entry: str, metal: str, wgsl: str) -> bool needs { Skin } {
     let host = sh.core.host_handle()
     if std.os.linux() { return Skin.register_wgsl(host, slot, "$WGSL_SHARED$wgsl", entry) == slot }
-    std.os.target_os() == 1 && Skin.register(host, slot, metal, entry) == slot
+    if std.os.target_os() == 2 {
+        let source = hlsl(metal)
+        return Skin.register_hlsl(host, slot, source, source.len(), entry, entry.len()) == slot
+    }
+    Skin.register(host, slot, metal, entry) == slot
 }
 
 priv fn vessel_mark(c: Cell, r: ui.Rect, alpha: f32, hot: bool, picked: bool, time: f32) -> ui.PaintRect {
