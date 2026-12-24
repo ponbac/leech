@@ -1,0 +1,134 @@
+/// What is safe to delete. A folder is safe only when everything that Leech can check says that a
+/// tool makes it again. Any doubt makes it one to review.
+namespace leech
+
+@derive(Copy, Eq, std.Json, cli.Value) pub enum Level {
+    /// A tool makes it again.
+    @std.Json(rename_all: "lowercase") Safe,
+    /// Probably worth removing, after a look.
+    Review,
+    /// Holds something that exists nowhere else, or that is in use.
+    Keep,
+}
+
+pub fn Level.title(l: Level) -> str { match l { .Safe => "Safe to delete", .Review => "Review first", .Keep => "Keep" } }
+
+/// `command` is what removes it, on safe things only.
+@derive(std.Json) pub struct Verdict { level: Level, reason: str, command: Option<str> = .None }
+
+/// One line for the window.
+pub fn Verdict.text(v: Verdict) -> str { "${v.level.title()} · ${v.reason}" }
+
+priv fn because(level: Level, reason: str) -> Verdict { Verdict { level, reason: reason.clone() } }
+
+/// What Git knows about a folder.
+@derive(Copy, Eq) enum Git { Outside, Ignored, NotIgnored, Tracked, Unknown }
+
+/// The verdict on an item of the scan that is not a worktree.
+fn judge_item(d: Disk, it: Item, path: str, git: Git) -> Verdict {
+    let node = d.nodes[it.node.to_u64()]
+    let beside = d.nodes[node.parent.to_u64()]
+    if !plain_path(path) { return because(.Review, "Its path holds characters that a command could get wrong") }
+    if git == .Tracked { return because(.Keep, "Git tracks files in it") }
+    if d.blocked(it) is .Some(v) { return v }
+    if !d.built_here(it) { return because(.Review, shared_reason(it.kind)) }
+    if own_files(it.kind, d.name(it.node), node.marks) is .Some(reason) { return because(.Review, reason) }
+    if git == .Unknown { return because(.Review, "Git did not answer") }
+    if git == .NotIgnored { return because(.Review, "Git does not ignore it") }
+    // Without Git only the file that the tool builds from can say whose folder this is.
+    let declared = it.kind == .Node && (beside.marks & PACKAGE) != 0 || it.kind == .Rust && (beside.marks & CARGO) != 0
+    if git == .Outside && !declared { return because(.Review, "No Git repository says that this is build output") }
+    if days_since(it.touched, d.now) == 0 { return because(.Review, "The project changed in the last day") }
+    Verdict { level: .Safe, reason: it.kind.remedy(), command: .Some("rm -rf -- ${std.os.shell_quote(path)}") }
+}
+
+/// What speaks against the item in the scan itself. A shared cache can hold checkouts that its
+/// tool made.
+priv fn Disk.blocked(d: Disk, it: Item) -> Option<Verdict> {
+    let marks = d.nodes[it.node.to_u64()].marks
+    if (marks & MOUNT) != 0 { return .Some(because(.Keep, "Another disk is mounted in it")) }
+    if (marks & NESTED_GIT) != 0 && (it.kind == .Tree || d.built_here(it)) { return .Some(because(.Keep, "Holds another Git checkout")) }
+    if (marks & DENIED) != 0 { return .Some(because(.Review, "Leech could not read all of it")) }
+    .None
+}
+
+/// Whether the item is the output of the project around it, not the shared cache of a tool.
+priv fn Disk.built_here(d: Disk, it: Item) -> bool { it.kind.in_project() && d.nodes[d.parent(it.node).to_u64()].role == PROJECT }
+
+/// What a person can have put into build output of this kind.
+priv fn own_files(kind: Kind, name: str, marks: u16) -> Option<str> {
+    if kind == .Python && (marks & VENV) != 0 { return .Some("A virtual environment can hold packages that no file lists") }
+    if kind == .Cpp { return .Some("CMakeCache.txt can hold options that were set by hand") }
+    if kind == .Terraform { return .Some("Can hold the only copy of a local state") }
+    if kind == .Dotnet && name == "bin" { return .Some("The app runs here, so it can hold its data and settings") }
+    .None
+}
+
+priv fn shared_reason(kind: Kind) -> str {
+    match kind {
+        .Go => "`go clean -cache` and `go clean -modcache` empty Go's caches, and the next build fills them"
+        .Packages => "Comes back with the next install. Projects can share its files, so removing it can free less"
+        .Java => "Can hold packages that were only built on this machine"
+        .Models => "Comes back with a large download, except models that were made here"
+        .Caches => "The app makes it again. Close the app first"
+        .Trash => "Look through it before you empty it"
+        _ => kind.remedy()
+    }
+}
+
+/// Asks Git about a folder. The path is never read as a pattern.
+fn git_says(path: str) -> Git needs { std.sys.Process, std.sys.Fs } {
+    let parent = std.path.parent(path) ?? "/"
+    let at = parent.clone()
+    while !(std.sys.Fs.exists(if at == "/" { "/.git" } else { "$at/.git" }) ?? true) {
+        if at == "/" { return .Outside }
+        at = std.path.parent(at) ?? "/"
+    }
+    let .Some(tracked) = git_at(parent, ["ls-files", "--", ":(literal)$path"]) else { return .Unknown }
+    if tracked != "" { return .Tracked }
+    if git_at(parent, ["check-ignore", "--", path.clone()]) is .Some(_) { .Ignored } else { .NotIgnored }
+}
+
+/// Whether the path is certain to name the same thing on a command line. `Disk.path` puts a
+/// replacement character where a name is not UTF-8.
+priv fn plain_path(path: str) -> bool {
+    if path.contains("�") { return false }
+    for i in 0..path.len() { if path.byte(i) < 0x20 || path.byte(i) == 0x7f { return false } }
+    true
+}
+
+/// The verdict on a linked worktree. `git worktree remove` leaves the branch and its commits, so
+/// only files can get lost.
+fn judge_tree(d: Disk, it: Item, path: str, r: Review) -> Verdict {
+    if r.local == .Unknown { return because(.Keep, "Git did not answer") }
+    if r.held != "" { return because(.Keep, r.held) }
+    if r.local == .Changed { return because(.Keep, r.local.text()) }
+    if r.pull.state == .Open { return because(.Keep, r.pull.text()) }
+    if r.main { return because(.Keep, "On the default branch") }
+    let merged = r.pull.state == .Merged
+    if !merged && !r.remote.has_head() { return because(.Keep, r.remote_text()) }
+    if d.blocked(it) is .Some(v) { return v }
+    let own: Vec<str> = []
+    for name in r.ignored { if !d.comes_back(it.node, name) { own.push(name.clone()) } }
+    if !own.is_empty() {
+        let more = if own.len() > 3 { " and ${own.len() - 3} more" } else { "" }
+        own.truncate(3)
+        return because(.Review, "${if merged { "${r.pull.text()}. " } else { "" }}Ignored files that are not known build output: ${std.text.join(own, ", ")}$more")
+    }
+    if !merged { return because(.Review, "Clean and pushed. ${r.pull.text()}") }
+    if days_since(it.touched, d.now) == 0 { return because(.Review, "${r.pull.text()}, but it changed in the last day") }
+    if !plain_path(path) || !plain_path(r.home) || r.home == "" { return because(.Review, r.pull.text()) }
+    Verdict { level: .Safe, reason: "${r.pull.text()} with this commit", command: .Some("git -C ${std.os.shell_quote(r.home)} worktree remove -- ${std.os.shell_quote(path)}") }
+}
+
+/// Whether a tool makes the ignored file or folder `name` of the worktree `tree` again.
+priv fn Disk.comes_back(d: Disk, tree: u32, name: str) -> bool {
+    let last = std.path.file_name(name) ?? name
+    // What a build or a test run leaves behind, and what is too small to be an item.
+    if last == "dist" || last == "coverage" || last == ".eslintcache" || last == ".DS_Store" || last.ends_with(".tsbuildinfo") { return true }
+    let .Some(node) = d.find_from(tree, name) else { return false }
+    let ix = d.owner.get(node) ?? NONE
+    if ix == NONE { return false }
+    let it = d.items[ix.to_u64()]
+    d.built_here(it) && d.blocked(it) is .None && own_files(it.kind, last, d.nodes[node.to_u64()].marks) is .None
+}

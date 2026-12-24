@@ -95,13 +95,16 @@ priv fn behind(all: Vec<Mount>, root: str, found: Vec<Mount>) -> Option<str> {
     .None
 }
 
+/// The name of what the free space belongs to: a block device or a ZFS pool.
+fn Mount.disk(m: Mount) -> str { if m.kind == "zfs" { m.source.split("/")[0].clone() } else { m.source.clone() } }
+
 /// One of the mounts that share their free space. Datasets of a ZFS pool and subvolumes of a btrfs
 /// each report all of it.
 pub fn one_per_pool(mounts: Vec<Mount>) -> Vec<Mount> {
     let out: Vec<Mount> = []
     let seen: Vec<str> = []
     for m in mounts {
-        let pool = if m.kind == "zfs" { m.source.split("/")[0].clone() } else { m.device.clone() }
+        let pool = if m.kind == "zfs" { m.disk() } else { m.device.clone() }
         if seen.contains(pool) { continue }
         seen.push(move pool)
         out.push(m.clone())

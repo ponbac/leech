@@ -30,7 +30,8 @@ priv const INSTALLED: u8 = 5
 @derive(Copy) pub struct Item {
     node: u32
     kind: Kind
-    /// Unix seconds of the last change to the project around it, or to the folder itself if that is later.
+    /// Unix seconds of the last change to the project around it, or to the folder itself if that is
+    /// later. In a worktree the build output counts too.
     touched: u32 = 0
     gone: bool = false
     matched: bool = false
@@ -52,7 +53,7 @@ pub struct Disk {
     /// Folders that arrived before their parent.
     late: Vec<Batch> = []
     counted: std.Set<(u64, u64)> = std.Set.new()
-    sums: [Sum; 15] = [Sum {}; 15]
+    sums: [Sum; 16] = [Sum {}; 16]
     files: u64 = 0
     denied: u64 = 0
     now: u32
@@ -86,7 +87,7 @@ pub fn Disk.merge(mut d: Disk, move b: Batch) {
 priv fn Disk.add_folder(mut d: Disk, b: Batch, l: Listed) -> bool {
     let i = l.id.to_u64()
     if i >= d.nodes.len() || d.nodes[i].role == UNSEEN { return false }
-    d.nodes[i].marks = l.marks
+    d.nodes[i].marks = l.marks | (if l.denied { DENIED } else { 0 })
     d.nodes[i].newest = std.num.max(d.nodes[i].newest, l.newest)
     d.files += l.files.to_u64()
     if l.denied { d.denied += 1 }
@@ -166,9 +167,11 @@ pub fn Disk.finish(mut d: Disk) {
     let n = d.nodes.len()
     for k in 1..n {
         let i = n - k
+        let above = d.nodes[i].parent.to_u64()
+        let held = d.nodes[i].marks
+        d.nodes[above].marks = d.nodes[above].marks | (held & (DENIED | MOUNT | NESTED_GIT)) | (if (held & GIT) != 0 { NESTED_GIT } else { 0 })
         if d.nodes[i].role == BLOAT || d.nodes[i].role == UNSEEN { continue }
-        let p = d.nodes[i].parent.to_u64()
-        d.nodes[p].newest = std.num.max(d.nodes[p].newest, d.nodes[i].newest)
+        d.nodes[above].newest = std.num.max(d.nodes[above].newest, d.nodes[i].newest)
     }
     // A cache containing a worktree is not safe to offer for cleanup.
     if !d.trees.is_empty() {
@@ -184,9 +187,16 @@ pub fn Disk.finish(mut d: Disk) {
         for item in items { if !protected.contains(item.node) { d.items.push(item) } }
         for node in d.trees { d.items.push(Item { node, kind: .Tree }) }
     }
+    let built = std.Map.new<u32, u32>()
+    for it in d.items {
+        if it.kind == .Tree { continue }
+        let newest = d.nodes[it.node.to_u64()].newest
+        let at = it.node
+        while at != 0 { at = d.parent(at); if (d.nodes[at.to_u64()].marks & LINKED) != 0 { built.insert(at, std.num.max(built.get(at) ?? 0, newest)) } }
+    }
     for it in mut d.items {
         let own = d.nodes[it.node.to_u64()]
-        it.touched = if it.kind.in_project() { std.num.max(own.newest, d.nodes[own.parent.to_u64()].newest) } else { own.newest }
+        it.touched = if it.kind.in_project() { std.num.max(own.newest, d.nodes[own.parent.to_u64()].newest) } else { std.num.max(own.newest, built.get(it.node) ?? 0) }
     }
     d.sort()
     // The scan also marked descendants inside a cache. Only its root
@@ -205,7 +215,9 @@ pub fn Disk.sort(mut d: Disk) {
     for ix in 0..d.items.len() { d.owner.insert(d.items[ix].node, ix.to_u32()) }
 }
 
-pub fn Item.age_days(it: Item, now: u32) -> u64 { now.saturating_sub(it.touched).to_u64() / 86400 }
+pub fn Item.age_days(it: Item, now: u32) -> u64 { days_since(it.touched, now) }
+
+fn days_since(then: u32, now: u32) -> u64 { now.saturating_sub(then).to_u64() / 86400 }
 
 pub const MIN_BYTES: [u64; 5] = [0, 10_000_000, 100_000_000, 1_000_000_000, 5_000_000_000]
 
@@ -243,7 +255,7 @@ pub fn Disk.measure(mut d: Disk, f: Filters, scope: u32) {
     }
     d.worktrees = f.trees
     let terms = std.text.lower(f.query.trim()).split(" ")
-    d.sums = [Sum {}; 15]
+    d.sums = [Sum {}; 16]
     for ix in 0..d.items.len() {
         let it = d.items[ix]
         d.items[ix].matched = false

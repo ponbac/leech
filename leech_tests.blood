@@ -11,6 +11,9 @@ test "a build folder counts only next to the file that can rebuild it" {
     assert classify("build", "app", "work", 0, PACKAGE, true) is .None
     assert classify("out", "app", "work", CMAKE_CACHE, 0, true) == Option.Some(Kind.Cpp)
     assert classify("app", "work", "me", CMAKE_CACHE | GIT, 0, true) is .None // built in the source folder
+    let project = mark_of(std.bytes.of_str("App.csproj").view_of())
+    assert classify("obj", "App", "work", 0, project, true) == Option.Some(Kind.Dotnet)
+    assert classify("bin", "App", "work", 0, 0, true) is .None
 }
 
 test "a node_modules that belongs to an installed program is left alone" {
@@ -103,13 +106,7 @@ priv fn put(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 priv fn read_disk(root: str) -> Disk needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder, std.sys.Clock } {
     let d = Disk.new(root, seconds_now())
     d.nodes[0].role = PROJECT // The test folder is in a hidden folder, which normally holds no projects.
-    let scan = Scan.new()
-    defer (move scan).close()
-    scope {
-        let reader = fork { scan.run(root) }
-        while scan.next() is .Some(b) { d.merge(move b) }
-        reader.join_ok()
-    }
+    d.read()
     d.finish()
     d
 }
@@ -317,18 +314,17 @@ test "worktrees and their caches are separate scopes, Git checks are read only" 
         assert run_tool("git", ["init", "-q", main.clone()]) == ""
         assert run_tool("git", ["-C", main.clone(), "-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "base", "--allow-empty"]) == ""
         assert run_tool("git", ["-C", main, "worktree", "add", "-qb", "side", path.clone()]) == ""
-        let clean = review_tree(path, false)
-        assert clean.branch == "side" && clean.local == "Clean" && clean.pr == "PR not checked"
+        let clean = review_tree(path)
+        assert clean.branch == "side" && clean.local == .Clean && clean.pull.state == .Unchecked && !clean.main
         assert run_tool("git", ["-C", "$root/main", "worktree", "lock", path.clone()]) == ""
-        assert review_tree(path, false).verdict == "Keep · locked worktree"
+        assert review_tree(path).held == "Locked worktree"
         assert run_tool("git", ["-C", "$root/main", "worktree", "unlock", path.clone()]) == ""
         assert run_tool("git", ["-C", path.clone(), "remote", "add", "origin", "$root/main"]) == ""
         assert run_tool("git", ["-C", path.clone(), "update-ref", "refs/remotes/origin/side", "HEAD"]) == ""
         assert run_tool("git", ["-C", path.clone(), "branch", "-u", "origin/side"]) == ""
-        assert review_tree(path, false).remote == "On upstream · cached"
+        assert review_tree(path).remote == .Upstream
         assert run_tool("git", ["-C", path.clone(), "-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "ahead", "--allow-empty"]) == ""
-        let ahead = review_tree(path, false)
-        assert ahead.remote == "1 ahead of upstream · cached" && ahead.verdict == "Keep · commits ahead"
+        assert review_tree(path).remote_text() == "1 ahead of upstream · cached"
         put("$path/package.json")?
         put("$path/node_modules/main.js")?
         let a = App { place: root.clone(), disk: read_disk(root) }
@@ -343,10 +339,9 @@ test "worktrees and their caches are separate scopes, Git checks are read only" 
         assert !a.armed && a.jobs.is_empty()
         a.act(.CheckTree(false))
         assert a.jobs.len() == 1 && a.busy
-        let review = review_tree(path, false)
-        assert review.local.contains("changes")
-        a.take(.Checked { node: a.disk.trees[0], review: move review })
+        a.take(.Checked { node: a.disk.trees[0], review: review_tree(path) })
         assert !a.busy
+        assert a.reviews.get_view(a.disk.trees[0]) is .Some(checked) && checked.verdict.text() == "Keep · Local changes or untracked files"
         a.act(.Trees(false))
         assert a.found() == cache && a.picked.is_none()
     }
@@ -356,9 +351,9 @@ test "GitHub matches the exact commit and refuses other hosts" {
     assert github_slug("git@github.com:org/repo.git") == Option.Some("org/repo")
     assert github_slug("https://github.com/../repo").is_none()
     assert github_slug("https://other.invalid/org/repo").is_none()
-    assert pr_status("abc\tmerged\t12", "def") == "No exact PR head"
-    assert pr_status("abc\tmerged\t12", "abc") == "Merged PR #12"
-    assert pr_status("abc\tmerged\t12\nabc\topen\t13", "abc") == "Open PR #13"
+    assert pull_of("abc\tmerged\t12", "def").text() == "No exact PR head"
+    assert pull_of("abc\tmerged\t12", "abc").text() == "Merged PR #12"
+    assert pull_of("abc\tmerged\t12\nabc\topen\t13", "abc").text() == "Open PR #13"
 }
 
 test "a cache cannot hide a worktree inside a cleanup action" {
@@ -751,4 +746,157 @@ priv fn named(id: u32, kids: Vec<(str, u32)>, marks: u16) -> Batch {
     for (name, kid) in kids { b.add_kid(kid, std.bytes.of_str(name).view_of(), true, 0, 0) }
     b.listed.push(Listed { id, loose: 0, files: 0, newest: 0, marks, kids_at: 0, kids_end: kids.len().to_u32(), links_at: 0 })
     b
+}
+
+/// The verdict on `name` in the project `/x/app`, two days after the last change. `own` are the
+/// markers in it and in a folder below it.
+priv fn verdict(name: str, beside: u16, own: u16, git: Git) -> Verdict {
+    let d = Disk.new("/x", 172800)
+    d.nodes[0].role = PROJECT
+    d.merge(named(0, [("app", 1)], 0))
+    d.merge(named(1, [(name.clone(), 2)], beside))
+    d.merge(named(2, [("inner", 3)], own & CACHE_TAG))
+    d.merge(named(3, [], own))
+    d.finish()
+    judge_item(d, d.items[0], "/x/app/$name", git)
+}
+
+test "only build output that nothing speaks against is safe" {
+    let safe = verdict("node_modules", PACKAGE, 0, .Ignored)
+    assert safe.level == .Safe && safe.command == Option.Some("rm -rf -- '/x/app/node_modules'")
+    assert verdict("target", CARGO, 0, .Outside).level == .Safe
+    assert verdict("obj", DOTNET, 0, .Ignored).level == .Safe
+    let cases: Vec<(Verdict, Level)> = [
+        (verdict("node_modules", PACKAGE, 0, .Tracked), .Keep)
+        (verdict("node_modules", PACKAGE, 0, .NotIgnored), .Review)
+        (verdict("node_modules", PACKAGE, 0, .Unknown), .Review)
+        (verdict("obj", DOTNET, 0, .Outside), .Review)
+        (verdict("target", PACKAGE, CACHE_TAG, .Outside), .Review)
+        (verdict("bin", DOTNET, 0, .Ignored), .Review)
+        (verdict(".terraform", 0, 0, .Ignored), .Review)
+        // Found two folders further down, so `finish` handed it up.
+        (verdict("node_modules", PACKAGE, GIT, .Ignored), .Keep)
+        (verdict("node_modules", PACKAGE, MOUNT, .Ignored), .Keep)
+        (verdict("node_modules", PACKAGE, DENIED, .Ignored), .Review)
+    ]
+    for (v, level) in cases { assert v.level == level && v.command is .None }
+}
+
+test "a path that a shell could misread gets no command" {
+    let d = Disk.new("/x", 172800)
+    d.nodes[0].role = PROJECT
+    d.merge(named(0, [("node_modules", 1)], PACKAGE))
+    d.merge(named(1, [], 0))
+    d.finish()
+    assert judge_item(d, d.items[0], "/x/a\nb/node_modules", .Ignored).command is .None
+    assert judge_item(d, d.items[0], "/x/a�/node_modules", .Ignored).command is .None
+}
+
+test "a report asks Git before it calls anything safe" {
+    provide { std.sys.Host, std.os.Libc, Folder, Volume, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leechreport")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        for app in ["ignored", "listed", "tracked"] {
+            put("$root/$app/node_modules/a.js")?
+            put("$root/$app/package.json")?
+            assert run_tool("git", ["init", "-q", "$root/$app"]) == ""
+        }
+        std.sys.Fs.write("$root/ignored/.gitignore", std.bytes.of_str("node_modules\n"))?
+        assert run_tool("git", ["-C", "$root/tracked", "add", "."]) == ""
+        let d = read_disk(root)
+        let new = report(d, 0, 0)
+        assert new.totals.safe.count == 0 && new.totals.review.count == 2 && new.totals.keep.count == 1
+        d.now += 172800
+        let r = report(d, 0, 0)
+        for i in r.items {
+            let want: Level = if i.path.contains("/ignored/") { .Safe } else if i.path.contains("/tracked/") { .Keep } else { .Review }
+            assert i.verdict.level == want && (i.verdict.command is .Some(_)) == (want == .Safe)
+        }
+        assert r.items.len() == 3 && r.totals.safe.bytes >= FILE
+        assert report(d, 3 * FILE, 0).items.is_empty() && report(d, 0, 3).items.is_empty()
+    }
+}
+
+/// The worktree `/x/side` with a `node_modules` that changed `built` seconds after 1970 and holds
+/// `inner` markers, seen two days after 1970.
+priv fn side(inner: u16, built: u32) -> Disk {
+    let d = Disk.new("/x", 172800)
+    d.nodes[0].role = PROJECT
+    d.merge(named(0, [("side", 1)], 0))
+    d.merge(named(1, [("node_modules", 2)], GIT | LINKED | PACKAGE))
+    let modules = named(2, [], inner)
+    modules.listed[0].newest = built
+    d.merge(move modules)
+    d.finish()
+    d
+}
+
+priv fn judge(d: Disk, r: Review) -> Verdict {
+    let it = for it in d.items { if it.kind == .Tree { break it } } else { d.items[0] }
+    judge_tree(d, it, "/x/side", r)
+}
+
+test "a worktree is safe only when its commit is merged and no file gets lost" {
+    let d = side(0, 0)
+    let merged = Review { branch: "side", local: .Ignored, remote: .Upstream, pull: Pull { state: .Merged, number: 12 }, home: "/x/main/.git", ignored: ["node_modules", "app/dist", "app/tsconfig.tsbuildinfo"] }
+    assert judge(d, merged).command == Option.Some("git -C '/x/main/.git' worktree remove -- '/x/side'")
+    // GitHub deletes the branch of a merged pull request, so the upstream can be gone.
+    assert judge(d, Review { remote: .Nowhere, ..merged.clone() }).level == .Safe
+    let cases: Vec<(Verdict, Level)> = [
+        (judge(d, Review { ignored: ["node_modules", ".env"], ..merged.clone() }), .Review)
+        (judge(d, Review { pull: Pull {}, ..merged.clone() }), .Review)
+        (judge(d, Review { home: "/x/a\nb", ..merged.clone() }), .Review)
+        (judge(d, Review { pull: Pull { state: .Open, number: 13 }, ..merged.clone() }), .Keep)
+        (judge(d, Review { local: .Changed, ..merged.clone() }), .Keep)
+        (judge(d, Review { held: "Locked worktree", ..merged.clone() }), .Keep)
+        (judge(d, Review { main: true, ..merged.clone() }), .Keep)
+        (judge(d, Review { pull: Pull {}, remote: .Ahead, ..merged.clone() }), .Keep)
+        (judge(d, Review {}), .Keep)
+        // What the scan found in it, and a build in the last day.
+        (judge(side(GIT, 0), merged), .Keep)
+        (judge(side(MOUNT, 0), merged), .Keep)
+        (judge(side(DENIED, 0), merged), .Review)
+        (judge(side(0, 172000), merged), .Review)
+    ]
+    for (v, level) in cases { assert v.level == level && v.command is .None }
+}
+
+test "the report on worktrees reads ignored names as they are" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leechtrees")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        assert run_tool("git", ["init", "-q", "-b", "main", "$root/main"]) == ""
+        put("$root/main/å b/package.json")?
+        std.sys.Fs.write("$root/main/.gitignore", std.bytes.of_str("node_modules\n*.secret\n"))?
+        assert run_tool("git", ["-C", "$root/main", "add", "."]) == ""
+        assert run_tool("git", ["-C", "$root/main", "-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "base"]) == ""
+        assert run_tool("git", ["-C", "$root/main", "update-ref", "refs/remotes/origin/main", "HEAD"]) == ""
+        assert run_tool("git", ["-C", "$root/main", "worktree", "add", "-qb", "side", "$root/side"]) == ""
+        put("$root/side/å b/node_modules/a.js")?
+        let r = tree_report(read_disk(root), false)
+        assert r.worktrees.len() == 1 && r.totals.review.count == 1
+        let t: view Tree = r.worktrees[0]
+        assert t.local == .Ignored && t.pushed && t.verdict.reason == "Clean and pushed. PR not checked"
+        put("$root/side/å b/ö.secret")?
+        assert tree_report(read_disk(root), false).worktrees[0].verdict.reason.ends_with(": å b/ö.secret")
+    }
+}
+
+test "Docker's own count, with a command for the build cache only" {
+    let uses = docker_uses("""
+{"Active":"4","Reclaimable":"14.77GB (58%)","Size":"25.1GB","TotalCount":"31","Type":"Images"}
+{"Active":"0","Reclaimable":"512.5kB","Size":"22.86GB","TotalCount":"300","Type":"Build Cache"}
+{"Active":"2","Reclaimable":"0B (0%)","Size":"163GB","TotalCount":"9","Type":"Local Volumes"}
+not json
+""")
+    assert uses.len() == 3 && uses[0].reclaimable == 14_770_000_000 && uses[0].verdict.command is .None
+    assert uses[1].reclaimable == 512_500 && uses[1].verdict.command == Option.Some("docker builder prune -af")
+    assert uses[2].verdict.level == .Keep
+}
+
+test "sizes on the command line" {
+    assert parse_size("50M") == Option.Some(50_000_000) && parse_size("1.5 GB") == Option.Some(1_500_000_000) && parse_size("800") == Option.Some(800)
+    for text in ["", "G", "-1", "5X", "nan"] { assert parse_size(text) is .None }
 }

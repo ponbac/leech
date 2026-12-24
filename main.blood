@@ -4,13 +4,10 @@ namespace leech
 pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.FsSys, std.os.Libc, Folder, ui.WindowHost, Skin, Volume, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args = std.os.args()
+        if !args.is_empty() && is_command(args[0]) { return run_command(args) }
         let win = std.os.target_os() == 2
         let home = if win { std.text.replace(std.sys.Env.var("USERPROFILE") ?? "C:/", "\\", "/") } else { std.sys.Env.var("HOME") ?? "/" }
-        let root = if args.is_empty() { if win { home.clone() } else { "/" } } else { args[0].clone() }
-        if win {
-            let cwd = try { std.sys.cwd()? } catch { std.sys.IoError { .. } => home.clone() }
-            root = windows_root(root, cwd)
-        } else if !root.starts_with("/") { root = std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "/", root)) }
+        let root = absolute(if args.is_empty() { if win { home.clone() } else { "/" } } else { args[0].clone() })
         if !(std.sys.Fs.exists(root) ?? false) { std.sys.Stdio.eprintln("leech: $root does not exist"); return 1 }
         let now = seconds_now()
         let app = App { place: short_place(root, home), whole: root == "/" || win && root.len() == 3 && root.ends_with(":/"), disk: Disk.new(real_root(root), now), space: space_of(root) }
@@ -31,6 +28,13 @@ pub fn main() -> u8 {
     }
 }
 
+/// The path that the user typed, from the current folder on.
+fn absolute(path: str) -> str needs { std.sys.FsSys } {
+    let win = std.os.target_os() == 2
+    let here = try { std.sys.cwd()? } catch { std.sys.IoError { .. } => if win { "C:/" } else { "/" } }
+    if win { windows_root(path, here) } else if path.starts_with("/") { path.clone() } else { std.path.normalize(std.path.join(here, path)) }
+}
+
 /// Unix seconds, to compare with the times of files.
 priv fn seconds_now() -> u32 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u32() }
 
@@ -47,6 +51,7 @@ fn usual_path(path: str) -> str needs { std.sys.Fs } {
     if std.os.target_os() == 2 { return std.text.replace(path, "/", "\\") }
     if std.os.target_os() != 1 { return path.clone() }
     let data = "/System/Volumes/Data"
+    if path == data { return "/" }
     if !path.starts_with("$data/") { return path.clone() }
     let short = path[data.len()..path.len()].clone()
     if std.sys.Fs.exists(short) ?? false { short } else { path.clone() }
@@ -104,7 +109,9 @@ fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) needs 
         match move job {
             .Scan => {}
             .Check { node, path, online } => {
-                let review = review_tree(usual_path(path), online)
+                let at = usual_path(path)
+                let review = review_tree(at)
+                if online { review.ask_github(at) }
                 let _ = results.try_send(.Checked { node, review })
             }
             .Trash { node, path } => {
@@ -159,14 +166,8 @@ fn run_tool(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
 /// `leech ROOT --time` prints how long a scan takes, without a window.
 fn time_scan(root: str, now: u32) -> u8 needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder, std.sys.Stdio } {
     let d = Disk.new(root, now)
-    let scan = Scan.new()
-    defer (move scan).close()
     let start = std.perf.now_ns()
-    scope {
-        let reader = fork { scan.run(root) }
-        while scan.merge_into(mut d, 1_000_000_000) { let _ = try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => break } }
-        reader.join_ok()
-    }
+    d.read()
     let read = std.perf.now_ns()
     d.finish()
     let done = std.perf.now_ns()
