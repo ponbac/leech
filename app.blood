@@ -23,7 +23,7 @@ priv const REFRESH: f32 = 0.16
 
 /// What the window asks of others. A path only means something on the machine of the job, which is this
 /// one unless there is a host.
-pub enum Job { Read { slot: u64, turn: u32, host: str, folder: str }, Save { text: str }, Do { slot: u64, turn: u32, host: str, task: Task }, Reveal { path: str }, Open { link: str } }
+pub enum Job { Read { slot: u64, turn: u32, host: str, folder: str }, Save { text: str }, Do { slot: u64, turn: u32, host: str, task: Task }, Reveal { path: str }, OpenFolder { path: str }, Open { link: str } }
 
 @derive(Copy, Eq) pub enum Order { Size, Oldest, Safe }
 pub struct CheckedTree { review: Review, verdict: Verdict }
@@ -33,7 +33,7 @@ pub struct CheckedTree { review: Review, verdict: Verdict }
     Show(Shelf), Choose(u32), CheckTree(bool), CheckAll, StopChecks, Search(str), Size(u64), StirRow { row: u64, x: f32 }, Category(Kind), State(Phase), ResetFilters, Layout(bool), Sort(Order), Page(bool), Locate,
     AsList, Scroll(f32), Grab(f32), Drag(f32), LetGo, OpenLink(str),
     Tick(u64), Retry(u64), Dismiss(u64), Forget(u64), Typing(bool), Type(str), AddPlace,
-    Hover { x: f32, y: f32 }, Leave, Press { x: f32, y: f32 }, Go(u32), Up, Age(u64), Pick(u32), Drain, Reveal, Rescan }
+    Hover { x: f32, y: f32 }, Leave, Press { x: f32, y: f32 }, Go(u32), Up, Age(u64), Pick(u32), Drain, Reveal, OpenFolder, CopyPath, Rescan }
 
 /// The size of the whole volume and what is free on it, in bytes. Zero when unknown.
 @derive(Copy, std.Json) pub struct Space { total: u64 = 0, free: u64 = 0 }
@@ -127,6 +127,7 @@ pub struct App {
     /// Seconds that the scan took so far.
     took: f32 = 0.0
     time: f32 = 0.0
+    copy_path: Option<str> = .None
     jobs: Vec<Job> = []
 }
 
@@ -402,6 +403,7 @@ pub fn App.act(mut a: App, msg: Msg) {
                 if a.bulk.review { a.bulk.review = false } else { a.bulk = Bulk {} }
                 return
             }
+            .OpenFolder | .CopyPath => return
             .ToggleFolder(_) | .ReviewBulk | .MoveBulk | .ClearBulk | .Sort(_) | .Page(_) | .Scroll(_) | .Grab(_) | .Drag(_) | .LetGo | .Hover { .. } | .Leave | .StirRow { .. } | .Pause | .Detail | .OpenLink(_) | .Tick(_) | .Retry(_) | .Dismiss(_) | .Forget(_) | .Typing(_) | .Type(_) | .AddPlace => {}
             _ => a.bulk = Bulk {}
         }
@@ -620,6 +622,15 @@ pub fn App.act(mut a: App, msg: Msg) {
             if !a.armed { a.armed = true; return }
             a.armed = false
             a.move_all([it.node])
+        }
+        .OpenFolder | .CopyPath => {
+            if std.os.target_os() != 1 { return }
+            let node = a.picked ?? a.focus
+            a.armed = false
+            if a.disk.part_of(node) is .None { return }
+            let path = a.disk.path(node)
+            if msg is .CopyPath { a.copy_path = .Some(if a.disk.is_remote(node) { short_name(path) } else { path }) }
+            else if a.disk.is_dir(node) && !a.disk.is_remote(node) { a.jobs.push(.OpenFolder { path }) }
         }
         .Reveal => {
             let .Some(node) = a.picked else { return }

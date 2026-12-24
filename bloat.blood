@@ -49,30 +49,40 @@ pub fn Kind.in_project(k: Kind) -> bool {
 pub fn Kind.drains(k: Kind) -> bool { k != .Trash && k != .Tree }
 
 // Files and folders that say what the folder around them is.
-priv const GIT: u16 = 1
-priv const CARGO: u16 = 2
-priv const PACKAGE: u16 = 4
-priv const VENV: u16 = 8
-priv const CACHE_TAG: u16 = 16
-priv const PUBSPEC: u16 = 32
-priv const GRADLE: u16 = 64
-priv const MAVEN: u16 = 128
-priv const PODFILE: u16 = 256
-priv const CMAKE_CACHE: u16 = 512
-priv const DOTNET: u16 = 8192
+priv const GIT: u32 = 1
+priv const CARGO: u32 = 2
+priv const PACKAGE: u32 = 4
+priv const VENV: u32 = 8
+priv const CACHE_TAG: u32 = 16
+priv const PUBSPEC: u32 = 32
+priv const GRADLE: u32 = 64
+priv const MAVEN: u32 = 128
+priv const PODFILE: u32 = 256
+priv const CMAKE_CACHE: u32 = 512
+priv const DOTNET: u32 = 8192
 /// The `.git` of a linked worktree.
-priv const LINKED: u16 = 1024
+priv const LINKED: u32 = 1024
 // What cannot go with a folder. `Disk.finish` hands these up to every folder around it.
-priv const DENIED: u16 = 2048
-priv const MOUNT: u16 = 4096
-priv const NESTED_GIT: u16 = 16384
+priv const DENIED: u32 = 2048
+priv const MOUNT: u32 = 4096
+priv const NESTED_GIT: u32 = 16384
+/// Its contents are in the cloud, so the scan did not look into it.
+priv const OFFLINE: u32 = 0x10_0000
+priv const WIN_CARGO_TARGET: u32 = 0x8000 // A target alias beside a Cargo file in a known insensitive directory.
 
-priv fn mark_of(name: [u8]) -> u16 {
+// Bare repositories have no .git child. Require the three markers together.
+priv const GIT_HEAD: u32 = 0x1_0000
+priv const GIT_REFS: u32 = 0x2_0000
+priv const GIT_OBJECTS: u32 = 0x4_0000
+priv const BARE: u32 = GIT_HEAD | GIT_REFS | GIT_OBJECTS
+priv const CARGO_NON_FILE: u32 = 0x8_0000 // Keep the CMake exclusion for non-file Cargo.toml entries.
+
+priv fn mark_of(name: [u8], regular: bool) -> u32 {
     // Runs once per file on the disk, so the length sorts most of them out.
     let mark = match name.len {
-        4 => if same(name, ".git") { GIT } else { 0 }
-        7 => if same(name, "pom.xml") { MAVEN } else if same(name, "Podfile") { PODFILE } else { 0 }
-        10 => if same(name, "Cargo.toml") { CARGO } else if same(name, "pyvenv.cfg") { VENV } else { 0 }
+        4 => if ascii_name(name, ".git") { GIT } else if same(name, "HEAD") { GIT_HEAD } else if same(name, "refs") { GIT_REFS } else { 0 }
+        7 => if same(name, "objects") { GIT_OBJECTS } else if same(name, "pom.xml") { MAVEN } else if same(name, "Podfile") { PODFILE } else { 0 }
+        10 => if same(name, "Cargo.toml") { if regular { CARGO } else { CARGO_NON_FILE } } else if same(name, "pyvenv.cfg") { VENV } else { 0 }
         12 => if same(name, "package.json") { PACKAGE } else if same(name, "pubspec.yaml") { PUBSPEC } else if same(name, "CACHEDIR.TAG") { CACHE_TAG } else if same(name, "build.gradle") { GRADLE } else { 0 }
         14 => if same(name, "CMakeCache.txt") { CMAKE_CACHE } else { 0 }
         16 => if same(name, "build.gradle.kts") { GRADLE } else { 0 }
@@ -82,9 +92,20 @@ priv fn mark_of(name: [u8]) -> u16 {
 }
 
 /// `App.csproj`, `App.fsproj` or `App.vbproj`.
-priv fn is_dotnet(name: [u8]) -> u16 {
+priv fn is_dotnet(name: [u8]) -> u32 {
     let n = name.len
     if n > 7 && name[n - 1] == 'j' && (same(name[n - 7..n], ".csproj") || same(name[n - 7..n], ".fsproj") || same(name[n - 7..n], ".vbproj")) { DOTNET } else { 0 }
+}
+
+/// Protect mixed-case .git names on case-insensitive volumes.
+priv fn ascii_name(raw: [u8], lower: str) -> bool {
+    if raw.len != lower.len() { return false }
+    for i in 0..raw.len {
+        let c = raw[i]
+        let folded = if c >= 65 && c <= 90 { c + 32 } else { c }
+        if folded != lower.byte(i) { return false }
+    }
+    true
 }
 
 priv fn same(raw: [u8], want: str) -> bool {
@@ -96,16 +117,17 @@ priv fn same(raw: [u8], want: str) -> bool {
 /// The bloat rule for the folder `name` in `parent` in `grand`. `own` and `beside` are the markers
 /// in the folder and next to it. `project` is false inside hidden folders, `Library` and app
 /// bundles, where a `node_modules` belongs to an installed program and cannot be built again.
-pub fn classify(name: str, parent: str, grand: str, own: u16, beside: u16, project: bool) -> Option<Kind> {
+pub fn classify(name: str, parent: str, grand: str, own: u32, beside: u32, project: bool) -> Option<Kind> {
     if name == "packages" && parent == ".nuget" || name == "_cacache" && parent == "npm-cache" { return .Some(.Packages) }
     if name == "go-build" && parent == "Local" && grand == "AppData" { return .Some(.Go) }
     if project {
         if name == "node_modules" && (beside & PACKAGE) != 0 { return .Some(.Node) }
         if name == "target" && ((beside & CARGO) != 0 || (own & CACHE_TAG) != 0) { return .Some(.Rust) }
+        if (beside & WIN_CARGO_TARGET) != 0 && ascii_name(name, "target") { return .Some(.Rust) }
         if name == "build" && (beside & PUBSPEC) != 0 || name == ".dart_tool" { return .Some(.Flutter) }
         if name == "build" && (beside & GRADLE) != 0 || name == "target" && (beside & MAVEN) != 0 || name == ".gradle" && (beside & (GIT | GRADLE)) != 0 { return .Some(.Java) }
         if name == "Pods" && (beside & PODFILE) != 0 { return .Some(.Xcode) }
-        if (own & CMAKE_CACHE) != 0 && (own & (GIT | PACKAGE | CARGO)) == 0 { return .Some(.Cpp) }
+        if (own & CMAKE_CACHE) != 0 && (own & (GIT | PACKAGE | CARGO | CARGO_NON_FILE)) == 0 { return .Some(.Cpp) }
         if name == ".next" || name == ".nuxt" || name == ".turbo" || name == ".svelte-kit" || name == ".parcel-cache" || name == ".angular" { return .Some(.Web) }
         if (own & VENV) != 0 || name == "__pycache__" || name == ".mypy_cache" || name == ".pytest_cache" || name == ".ruff_cache" || name == ".tox" { return .Some(.Python) }
         if name == ".terraform" { return .Some(.Terraform) }
@@ -120,7 +142,7 @@ pub fn classify(name: str, parent: str, grand: str, own: u16, beside: u16, proje
     if name == "models" && (parent == ".ollama" || parent == ".lmstudio") || name == "huggingface" && parent == ".cache" { return .Some(.Models) }
     if parent == "Caches" && grand == "Library" || parent == ".cache" {
         return if name == "go-build" { .Some(.Go) }
-            else if name == "Homebrew" || name == "pnpm" || name == "Yarn" || name == "pip" || name == "uv" || name == "node-gyp" || name == "ms-playwright" { .Some(.Packages) }
+            else if name == "Homebrew" || name == "pnpm" || name == "Yarn" || name == "pip" || name == "uv" || name == "node-gyp" || name == "ms-playwright" || name == "yay" || name == "paru" || name == "blood" { .Some(.Packages) }
             else { .Some(.Caches) }
     }
     if (own & CACHE_TAG) != 0 || name == "Code Cache" || name == "GPUCache" || name == "Cache_Data" || name == "CachedData" || name == "CacheStorage" { return .Some(.Caches) }
@@ -138,8 +160,27 @@ fn linux_system(path: str) -> bool {
 /// Whether projects can live in the folder `name`, given the answer for its parent. A git checkout
 /// is always a project, so worktrees in hidden folders count. A `node_modules` that is not bloat
 /// itself has lost its project, so what is in it cannot be installed again.
-priv fn holds_projects(name: str, own: u16, parent: bool) -> bool {
+priv fn holds_projects(name: str, own: u32, parent: bool) -> bool {
     if (own & GIT) != 0 { return true }
-    if std.os.target_os() == 2 && (name == "AppData" || name == "Windows" || name == "Program Files" || name == "Program Files (x86)" || name == "ProgramData") { return false }
-    parent && !name.starts_with(".") && name != "Library" && name != "System" && name != "extensions" && name != "node_modules" && !name.ends_with(".app")
+    if !parent { return false }
+    if std.os.target_os() == 2 { return windows_project_folder(name) }
+    !name.starts_with(".") && name != "Library" && name != "System" && name != "extensions" && name != "node_modules" && !name.ends_with(".app")
+}
+
+/// Use the same names for a selected Windows path and its enumerated folders.
+priv fn windows_project_folder(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    if lower.starts_with(".") || lower.ends_with(".app") { return false }
+    match lower {
+        "library" | "system" | "extensions" | "node_modules" => false
+        "appdata" | "windows" | "program files" | "program files (x86)" | "programdata" => false
+        _ => true
+    }
+}
+
+priv fn windows_project_root(root: str) -> bool {
+    for part in root.split("/") {
+        if !windows_project_folder(part) { return false }
+    }
+    true
 }

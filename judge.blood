@@ -45,11 +45,19 @@ fn judge_item(d: Disk, it: Item, path: str, git: Git) -> Verdict {
 /// What speaks against the item in the scan itself. A shared cache can hold checkouts that its
 /// tool made.
 priv fn Disk.blocked(d: Disk, it: Item) -> Option<Verdict> {
+    if d.stuck(it) is .Some(v) { return .Some(v) }
+    if (d.nodes[it.node.to_u64()].marks & VENV) != 0 && (it.kind == .Tree || d.built_here(it)) { return .Some(because(.Review, "Holds a virtual environment, which can have packages that no file lists")) }
+    .None
+}
+
+/// Why Leech does not move the item, or nothing. What it could not look at can hold anything. Package
+/// managers keep checkouts of their own in their caches.
+fn Disk.stuck(d: Disk, it: Item) -> Option<Verdict> {
     let marks = d.nodes[it.node.to_u64()].marks
     if (marks & MOUNT) != 0 { return .Some(because(.Keep, "Another disk is mounted in it")) }
-    if (marks & NESTED_GIT) != 0 && (it.kind == .Tree || d.built_here(it)) { return .Some(because(.Keep, "Holds another Git checkout")) }
+    if (marks & NESTED_GIT) != 0 && it.kind != .Packages && it.kind != .Go { return .Some(because(.Keep, "Holds another Git checkout")) }
     if (marks & DENIED) != 0 { return .Some(because(.Review, "Leech could not read all of it")) }
-    if (marks & VENV) != 0 && (it.kind == .Tree || d.built_here(it)) { return .Some(because(.Review, "Holds a virtual environment, which can have packages that no file lists")) }
+    if (marks & OFFLINE) != 0 { return .Some(because(.Review, "Some of it is only in the cloud")) }
     .None
 }
 
