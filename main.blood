@@ -27,13 +27,13 @@ pub fn main() -> u8 {
         if render { return leech.shots.run(move app, args.view_of()[end + 1..args.len()]) }
         let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
         defer (move jobs).release()
-        let results: std.sync.Channel<Done> = std.sync.Channel.unbounded()
-        defer (move results).release()
-        let (t3, machines) = (t3_home(), machines_file())
+        let notes: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        defer (move notes).release()
+        let machines = machines_file()
         let code: u8 = 0
         scope {
-            let worker = fork { work_off(jobs, results, t3, machines) }
-            code = window(move app, jobs, results)
+            let worker = fork { work_off(jobs, notes, machines) }
+            code = window(move app, jobs, notes)
             jobs.close()
             worker.join_ok()
         }
@@ -140,29 +140,14 @@ priv fn space_at(root: str) -> Space needs { Volume } {
 }
 
 /// Runs the slow desktop tools away from the window's thread. Only that one can read the environment,
-/// so it says where the folder of T3 Code and the list of the machines are.
-fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, t3: str, machines: str) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+/// so it says where the list of the machines is.
+fn work_off(jobs: std.sync.Channel<Job>, notes: std.sync.Channel<str>, machines: str) needs { std.sys.Process, std.sys.Fs } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
         match move job {
-            // The window starts the readers.
-            .Read { .. } => {}
-            .Save { text } => { if !save_file(machines, text) { let _ = results.try_send(.NotSaved) } }
-            .Check { asks, turn } => {
-                // Asked every time, because a thread can go on while the window is open.
-                let threads = read_threads(t3)
-                let _ = std.tasks.for_n_bounded(asks.len(), CHECKS, |i: u64| -> bool {
-                    let at = usual_path(asks[i].path)
-                    let review = review_tree(at)
-                    if asks[i].online { review.ask_github(at) }
-                    review.ask_threads(threads, at)
-                    results.try_send(.Checked { node: asks[i].node, turn, review }) is .Ok(_)
-                })
-            }
-            .Trash { node, path } => {
-                let problem = if std.os.target_os() == 2 { "Use File Explorer to review this folder." } else { trash_path(path) }
-                let _ = results.try_send(.Trashed { node, problem })
-            }
+            // The window starts the readers for these.
+            .Read { .. } | .Do { .. } => {}
+            .Save { text } => { if !save_file(machines, text) { let _ = notes.try_send("Leech cannot save the list of machines.") } }
             .Reveal { path } => {
                 if std.os.target_os() == 2 {
                     let _ = run_tool("C:\\Windows\\explorer.exe", ["/select,", usual_path(path)])
@@ -191,11 +176,14 @@ fn save_file(path: str, text: str) -> bool needs { std.sys.Fs } {
 }
 
 fn trash_path(path: str) -> str needs { std.sys.Process, std.sys.Fs } {
-    if std.os.target_os() == 1 { return run_tool("/usr/bin/trash", [usual_path(path)]) }
+    let at = usual_path(path)
     // Disk.path uses display names. A replacement character may stand for an invalid UTF-8
     // byte, so the path could name a different file that must not be moved to the trash.
-    if path.contains("�") { return "Cannot safely move this path to Trash" }
-    run_tool("gio", ["trash", "--", path.clone()])
+    if !at.starts_with("/") || at == "/" || at.contains("�") { return "Cannot safely move this path to Trash" }
+    if std.os.target_os() == 1 { return run_tool("/usr/bin/trash", [at]) }
+    // It names the path twice before it says why.
+    let said = run_tool("gio", ["trash", "--", at]).split(": ")
+    said.pop() ?? ""
 }
 
 /// Opens a folder or a link in the app that is for it.
@@ -245,8 +233,9 @@ fn time_scan(folder: str) -> u8 needs { std.tasks.Tasks, std.os.Libc, std.sys.Cl
     0
 }
 
-/// Shows the window until the user closes it. A reader starts for each machine that has to be read.
-fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> u8 needs { ui.WindowHost, Skin, std.tasks.Tasks, std.os.Libc, Folder, Volume, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process } {
+/// Shows the window until the user closes it. A reader starts for each machine that has to be read, and
+/// for each task.
+fn window(move app: App, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<str>) -> u8 needs { ui.WindowHost, Skin, std.tasks.Tasks, std.os.Libc, Folder, Volume, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process } {
     let (w, h) = (1440.0f32, 900.0f32)
     let sh = open_window(w, h, .Standard { unified_toolbar: true, min_w_pt: 900.0, min_h_pt: 640.0 })
     if !sh.is_open() { return 2 }
@@ -269,12 +258,15 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<
             if !open { break }
             line.want(app.turns)
             for j in std.mem.replace(mut app.jobs, []) {
-                if j is .Read { slot, turn, host, folder } {
-                    let _ = line.todo.send(Reader { slot, turn, host: host.clone(), folder: folder.clone() })
-                    readers.push(fork { line.read_next() })
-                } else { let _ = jobs.try_send(j.clone()) }
+                let r = match j {
+                    .Read { slot, turn, host, folder } => Reader { slot, turn, host: host.clone(), folder: folder.clone() }
+                    .Do { slot, turn, host, task } => Reader { slot, turn, host: host.clone(), task: .Some(task.clone()) }
+                    _ => { let _ = jobs.try_send(j.clone()); continue() }
+                }
+                let _ = line.todo.send(move r)
+                readers.push(fork { line.read_next() })
             }
-            while results.try_recv() is .Ok(done) { app.take(move done); scene.invalidate() }
+            while notes.try_recv() is .Ok(note) { app.note = move note; scene.invalidate() }
             let now = std.perf.now_ns()
             app.clock = ((now - started).to_f64() / 1.0e9).to_f32()
             // Merges for at most a third of a frame, so the map stays smooth while the disk pours in.
@@ -283,7 +275,7 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<
             app.resize(size.w, size.h)
             let dt = std.num.min((now - last).to_f64() / 1.0e9, 0.05).to_f32()
             last = now
-            moving = app.advance(dt) || line.news.len() > 0
+            moving = app.advance(dt) || line.news.len() > 0 || !app.jobs.is_empty()
             if moving { scene.invalidate() }
             let kind = scene.step_host_with(app, mut sh, draw)
             if !(kind is .Idle) { let _ = sh.present(mut scene, kind, scene.wants_frame() || moving) }

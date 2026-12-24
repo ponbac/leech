@@ -136,11 +136,8 @@ fn Disk.part_of(d: Disk, node: u32) -> Option<view Source> {
     .None
 }
 
-/// Whether Leech can only look at `node`, because it is not a file or a folder of this machine.
+/// Whether `node` is not a file or a folder of this machine.
 fn Disk.is_remote(d: Disk, node: u32) -> bool { if d.part_of(node) is .Some(p) { p.host != "" } else { true } }
-
-/// Whether nothing here is on this machine.
-fn Disk.all_remote(d: Disk) -> bool { for p in d.parts { if p.host == "" { return false } }; true }
 
 /// The folder that was read, for a disk that no other was joined to.
 fn Disk.root(d: Disk) -> str { d.parts[0].root.clone() }

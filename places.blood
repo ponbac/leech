@@ -16,10 +16,12 @@ struct Choice {
     /// Its number for the readers. This machine has 0.
     slot: u64
     state: ChoiceState = .Off
-    /// Why it failed.
+    /// Why the scan or the last check failed.
     problem: str = ""
     /// Where to sign in, while the connection waits for that.
     link: str = ""
+    /// Whether it has a task of this window. It gets the next one after that.
+    works: bool = false
     space: Space = Space {}
     began: f32 = 0.0
     took: f32 = 0.0
@@ -27,10 +29,11 @@ struct Choice {
     disk: Disk = Disk.joined()
 }
 
-/// What a reader has to say about a place. News of an older turn is about a scan that nobody wants
+/// What a reader has to say about a place. News of an older turn is about something that nobody wants
 /// any more.
 struct News { slot: u64, turn: u32, what: Heard }
-enum Heard { Machine(Machine), Batch(Batch), SignIn(str), End(str) }
+/// A scan ends with `End`, and a task with `Worked`. Both say what went wrong, or nothing.
+enum Heard { SignIn(str), Machine(Machine), Batch(Batch), End(str), Did(Did), Worked(str) }
 
 /// The place that a user means with `[user@]host[:folder]` or with a folder of this machine.
 fn place_named(text: str) -> Option<(str, str)> {
@@ -99,7 +102,7 @@ fn App.host_of_thread(a: App, thread: u32) -> str {
 fn App.scanning(a: App) -> bool { a.places.any(|p: Choice| -> bool { p.state == .Waiting || p.state == .Reading }) }
 
 /// The places that need the user, each with a line above the map.
-fn App.calls(a: App) -> Vec<u64> { [i for i in 0..a.places.len() if a.places[i].link != "" || a.places[i].state == .Failed] }
+fn App.calls(a: App) -> Vec<u64> { [i for i in 0..a.places.len() if a.places[i].link != "" || a.places[i].problem != ""] }
 
 fn App.start(mut a: App, i: u64) {
     a.stop(i)
@@ -111,10 +114,8 @@ fn App.start(mut a: App, i: u64) {
 
 /// Forgets what was read of a place. Its reader sees the new turn and ends.
 fn App.stop(mut a: App, i: u64) {
-    a.turns[a.places[i].slot] += 1
+    a.hang_up(i)
     a.places[i].state = .Off
-    a.places[i].problem = ""
-    a.places[i].link = ""
     a.places[i].disk = Disk.joined()
 }
 
@@ -133,6 +134,8 @@ fn App.hear(mut a: App, move n: News) {
         }
         .Batch(b) => { if shown { a.disk.merge(move b); a.grew(true) } else { a.places[i].disk.merge(move b) } }
         .SignIn(link) => { a.places[i].link = move link }
+        .Did(d) => a.did(i, move d)
+        .Worked(problem) => a.worked(i, problem)
         .End(problem) => {
             a.places[i].took = a.clock - a.places[i].began
             if problem != "" {
@@ -154,7 +157,7 @@ fn App.tick(mut a: App, i: u64) {
         let ticked = [p.slot for p in a.places if p.on]
         if ticked.len() == 1 { return }
         a.places[i].on = false
-        if a.places[i].state != .Ready { a.stop(i) }
+        if a.places[i].state == .Ready { a.hang_up(i) } else { a.stop(i) }
     } else {
         a.places[i].on = true
         if a.places[i].state != .Ready { a.start(i) }

@@ -8,7 +8,7 @@ pub fn Local.text(l: Local) -> str {
 }
 
 /// Where the commit is besides this machine. Only `Tip` is live, the rest is what Git last fetched.
-@derive(Copy, Eq) pub enum Remote { Unknown, Nowhere, Ahead, Upstream, Branch, Tip }
+@derive(Copy, Eq, std.Json) pub enum Remote { @std.Json(rename_all: "lowercase") Unknown, Nowhere, Ahead, Upstream, Branch, Tip }
 
 fn Remote.has_head(r: Remote) -> bool { r == .Upstream || r == .Branch || r == .Tip }
 
@@ -26,7 +26,7 @@ pub fn Pull.text(p: Pull) -> str {
     }
 }
 
-pub struct Review {
+@derive(std.Json) pub struct Review {
     /// The commit that was checked.
     head: str = ""
     /// Nothing on a detached head.

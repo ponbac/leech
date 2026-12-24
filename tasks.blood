@@ -1,0 +1,225 @@
+/// Checks with Git and moves to the Trash. The machine that has the folders does the work, for this
+/// window or for one that asks over `ssh`.
+namespace leech
+
+/// How many worktrees one task checks. A move on the same machine waits for them.
+const TOGETHER: u64 = 32
+
+/// A folder to move, or a worktree to check, with GitHub too when `online`. In a task `node` counts
+/// from the first node of its machine, because that one can change in the window.
+@derive(std.Json) struct Ask { node: u32, path: str, online: bool = false }
+
+/// What one machine has to do. It answers once for each folder.
+@derive(std.Json) struct Task { trash: bool, asks: Vec<Ask> }
+
+/// An answer. `problem` says why the folder is not in the Trash, or nothing.
+@derive(std.Json) enum Did { Checked { node: u32, review: Review }, Trashed { node: u32, problem: str } }
+
+/// Does the task on this machine, and hands each answer to `say`. That also gets nothing now and then.
+/// When it says no, only what was started goes on. False when it did.
+fn Task.run(t: Task, t3: str, say: |Option<Did>| -> bool) -> bool needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs } {
+    let out = std.sync.Channel.unbounded<Did>()
+    defer (move out).release()
+    let good = true
+    scope {
+        let work = fork { t.work(t3, out) }
+        while good {
+            match move out.recv_timeout(100_000_000) {
+                .Ok(did) => { good = say(.Some(move did)) }
+                .Err(why) => { if why is .Closed { break }; good = say(.None) }
+            }
+        }
+        out.close()
+        work.join_ok()
+    }
+    good
+}
+
+priv fn Task.work(t: Task, t3: str, out: std.sync.Channel<Did>) needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs } {
+    if t.trash {
+        for k in t.asks { if !out.is_closed() { let _ = out.send(.Trashed { node: k.node, problem: trash_path(k.path) }) } }
+    } else {
+        // Asked every time, because a thread can go on while the window is open.
+        let threads = read_threads(t3)
+        let _ = std.tasks.for_n_bounded(t.asks.len(), CHECKS, |i: u64| -> bool {
+            if out.is_closed() { return false }
+            let at = usual_path(t.asks[i].path)
+            let review = review_tree(at)
+            if t.asks[i].online { review.ask_github(at) }
+            review.ask_threads(threads, at)
+            out.send(.Checked { node: t.asks[i].node, review }) is .Ok(_)
+        })
+    }
+    out.close()
+}
+
+/// An answer from another machine as the window can show it, or nothing when no Leech says that.
+fn Did.tidy(move d: Did) -> Option<Did> {
+    match move d {
+        .Trashed { node, problem } => .Some(.Trashed { node, problem: short_line(problem) })
+        .Checked { node, review } => {
+            let r = move review
+            r.branch = short_line(r.branch)
+            r.held = short_line(r.held)
+            r.ahead = short_line(r.ahead)
+            r.kept_by = [short_line(b) for b in r.kept_by]
+            // These two name files, so another text would name others.
+            if !is_plain(r.home) { r.home = "" }
+            for name in r.ignored { if name.len() > 4096 { return .None } }
+            .Some(.Checked { node, review: move r })
+        }
+    }
+}
+
+priv fn short_line(text: str) -> str {
+    let line = one_line(text)
+    if line.len() <= 300 { line } else { "${std.text.from_utf8_lossy(std.bytes.of_str(line).view_range(0, 300))}…" }
+}
+
+/// The folders on their way to the Trash. The map changes when all answers are here.
+struct Moves {
+    waiting: Vec<Ask> = []
+    /// What a machine was asked to move, and what it did move.
+    sent: Vec<u32> = []
+    gone: Vec<u32> = []
+    failed: u64 = 0
+    /// Why the first of those failed, after the name of another machine.
+    problem: str = ""
+}
+
+fn Moves.left(m: Moves) -> u64 { m.waiting.len() + m.sent.len() }
+
+priv fn Moves.fail(mut m: Moves, count: u64, host: str, problem: str) {
+    if m.failed == 0 { m.problem = if host == "" { problem.clone() } else { "$host: $problem" } }
+    m.failed += count
+}
+
+fn App.move_all(mut a: App, nodes: Vec<u32>) {
+    a.busy = true
+    // The last one here is the first to go.
+    for i in 0..nodes.len() { let node = nodes[nodes.len() - 1 - i]; a.moves.waiting.push(Ask { node, path: a.disk.path(node) }) }
+    a.next_tasks()
+}
+
+/// Gives each machine without a task its next one: first the folders to move, and then some of the
+/// worktrees to check.
+fn App.next_tasks(mut a: App) {
+    for i in 0..a.places.len() {
+        if a.places[i].works { continue }
+        let .Some(part) = a.span_of(i) else { continue }
+        let asks = take(mut a.moves.waiting, part, NONE.to_u64())
+        let trash = !asks.is_empty()
+        if !trash { asks = take(mut a.unchecked, part, TOGETHER) }
+        if asks.is_empty() { continue }
+        for k in mut asks {
+            if trash { a.moves.sent.push(k.node) } else { a.checking.push(k.node) }
+            k.node -= part.0
+        }
+        a.places[i].works = true
+        a.places[i].problem = ""
+        let slot = a.places[i].slot
+        a.jobs.push(.Do { slot, turn: a.turns[slot], host: a.places[i].host.clone(), task: Task { trash, asks } })
+    }
+}
+
+/// The first node of a machine in the window, and the one after its last.
+priv fn App.span_of(a: App, i: u64) -> Option<(u32, u32)> { if a.part_on(a.places[i].host) is .Some(p) { .Some((p.node, p.end)) } else { .None } }
+priv fn inside(part: (u32, u32), node: u32) -> bool { node >= part.0 && node < part.1 }
+
+/// Takes at most `most` out of the list that are on one machine, from the end on.
+priv fn take(mut from: Vec<Ask>, part: (u32, u32), most: u64) -> Vec<Ask> {
+    let out: Vec<Ask> = []
+    let i = from.len()
+    while i > 0 && out.len() < most {
+        i -= 1
+        if inside(part, from[i].node) { if from.try_remove(i) is .Some(k) { out.push(move k) } }
+    }
+    out
+}
+
+/// One answer of the machine at `i`.
+fn App.did(mut a: App, i: u64, move d: Did) {
+    let .Some((first, _)) = a.span_of(i) else { return }
+    match move d {
+        .Checked { node: at, review } => {
+            let node = first + at
+            a.checking.retain(|n: u32| -> bool { n != node })
+            let ix = a.disk.owner.get(node) ?? NONE
+            if ix == NONE { return }
+            let verdict = judge_tree(a.disk, a.disk.items[ix.to_u64()], a.disk.path(node), review)
+            a.reviews.insert(node, CheckedTree { review: move review, verdict })
+            a.count_safe()
+        }
+        .Trashed { node: at, problem } => {
+            let node = first + at
+            if !a.moves.sent.contains(node) { return }
+            a.moves.sent.retain(|n: u32| -> bool { n != node })
+            if problem == "" { a.moves.gone.push(node) } else { a.moves.fail(1, a.places[i].host, problem) }
+        }
+    }
+}
+
+/// The machine at `i` is done with its task, or `problem` ended it. Then nothing waits for the rest of
+/// the answers.
+fn App.worked(mut a: App, i: u64, problem: str) {
+    a.places[i].works = false
+    a.places[i].link = ""
+    if a.span_of(i) is .Some(part) {
+        let sent = a.moves.sent.len()
+        a.moves.sent.retain(|n: u32| -> bool { !inside(part, n) })
+        if a.moves.sent.len() < sent { a.moves.fail(sent - a.moves.sent.len(), a.places[i].host, problem) }
+        if a.checking.any(|n: u32| -> bool { inside(part, n) }) {
+            a.checking.retain(|n: u32| -> bool { !inside(part, n) })
+            a.unchecked.retain(|k: Ask| -> bool { !inside(part, k.node) })
+            a.places[i].problem = problem.clone()
+        }
+    }
+    a.checks_done()
+    if a.busy && a.moves.left() == 0 { a.moved() }
+    a.next_tasks()
+}
+
+/// Sorts the list by what is safe after the last check, and not after each one, so that the rows do not
+/// move all the time.
+priv fn App.checks_done(mut a: App) { if a.order == .Safe && a.checking.is_empty() && a.unchecked.is_empty() { a.sort_results() } }
+
+/// Every folder is in the Trash or stays where it is.
+priv fn App.moved(mut a: App) {
+    a.busy = false
+    a.bulk = Bulk {}
+    let m = std.mem.replace(mut a.moves, Moves {})
+    let bytes: u64 = 0
+    let hosts: Vec<str> = []
+    for node in m.gone {
+        bytes += a.disk.bytes(node)
+        if !hosts.contains(a.host_of(node)) { hosts.push(a.host_of(node)) }
+        a.remove(node)
+    }
+    a.note = if m.failed > 0 {
+        let count = if m.failed + m.gone.len() == 1 { "" } else if m.gone.is_empty() { "${count_text(m.failed)} failed: " } else { "${size_text(bytes)} moved · ${count_text(m.failed)} failed: " }
+        "$count${m.problem}"
+    } else if hosts.len() > 1 { "${size_text(bytes)} is in the Trash of ${hosts.len()} machines. Empty each to free the space." }
+    else { "${size_text(bytes)} is in the Trash${if hosts[0] == "" { "" } else { " of ${hosts[0]}" }}. Empty it to free the space." }
+    if !m.gone.is_empty() { a.after_trash(bytes) }
+    a.settle()
+}
+
+/// Ends all checks, also those on their way.
+fn App.stop_checks(mut a: App) {
+    for i in 0..a.places.len() {
+        let .Some(part) = a.span_of(i) else { continue }
+        if a.checking.any(|n: u32| -> bool { inside(part, n) }) { a.hang_up(i) }
+    }
+    a.checking.clear()
+    a.unchecked.clear()
+    a.checks_done()
+    a.next_tasks()
+}
+
+/// Ends what a machine does for the window. Its reader sees the new turn, and nobody hears its news.
+fn App.hang_up(mut a: App, i: u64) {
+    a.turns[a.places[i].slot] += 1
+    a.places[i].works = false
+    a.places[i].link = ""
+    a.places[i].problem = ""
+}

@@ -165,6 +165,8 @@ priv fn place_line(a: App, mut v: ui.View<Msg>, w: f32, i: u64) {
         }
         v.text("text", fit(mut v, "$name · ${p.problem}", w - (if p.host == "" { 116.0 } else { 190.0 }), f, .Middle), font(mut v, 13.0, ui.FACE_MEDIUM, 0.92))
         v.space()
+        // What was read of it is still good when only a check failed.
+        if p.state == .Ready { v.button_box("dismiss", "Close", .Fixed(60.0), .Fixed(26.0), control(mut v, false), .Dismiss(i)); return }
         v.button_box("retry", "Try again", .Fixed(76.0), .Fixed(26.0), control(mut v, true), .Retry(i))
         if p.host != "" { v.button_box("forget", "Remove", .Fixed(66.0), .Fixed(26.0), control(mut v, false), .Forget(i)) }
     }
@@ -498,10 +500,6 @@ priv fn tree_panel(a: App, mut v: ui.View<Msg>, w: f32) {
             v.text("own", "Its files can be nowhere else.", line)
             return
         }
-        if a.disk.is_remote(it.node) {
-            for (key, text) in [("there", "Run `leech worktrees` to check it, on"), ("host", a.host_of(it.node))] { v.text(key, fit(mut v, text, w, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), line) }
-            return
-        }
         if a.waits(it.node) { v.text("checking", "Checking worktree…", line); return }
         if a.reviews.get_view(it.node) is .Some(checked) {
             let r: view Review = checked.review
@@ -533,7 +531,7 @@ priv fn check_row(a: App, mut v: ui.View<Msg>, w: f32) {
         let size = size_text(a.safe.bytes)
         v.text("safe", if left > 0 { "${count_text(left)} to check  ·  $size safe" } else if a.checked < a.trees { "${count_text(a.checked)} of ${count_text(a.trees)}  ·  $size safe" } else if a.safe.count == 0 { "Nothing is safe to delete" } else { "${count_text(a.safe.count)} safe to delete  ·  $size" }, font(mut v, 12.5, ui.FACE_SEMIBOLD, 0.95))
         v.space()
-        if left > 0 { if !a.unchecked.is_empty() { v.button_box("stop", "Stop", .Fixed(52.0), .Fixed(25.0), control(mut v, false), .StopChecks) } }
+        if left > 0 { v.button_box("stop", "Stop", .Fixed(52.0), .Fixed(25.0), control(mut v, false), .StopChecks) }
         else { v.button_box("again", if a.checked < a.trees { "Check all" } else { "Check again" }, .Fixed(88.0), .Fixed(25.0), control(mut v, false), .CheckAll) }
     }
 }
@@ -667,7 +665,7 @@ priv fn bulk_review(a: App, mut v: ui.View<Msg>, w: f32) {
     let label = if count == 1 { "1 folder" } else { "${count_text(count)} folders" }
     v.text("review", "Review cleanup", font(mut v, 21.0, ui.FACE_SEMIBOLD, 1.0))
     v.spacer("gap", .Fill, .Fixed(6.0))
-    v.text("selected", "$label  ·  ${size_text(a.bulk_size() + a.bulk.moved)}", font(mut v, 14.0, ui.FACE_MEDIUM, 0.84))
+    v.text("selected", "$label  ·  ${size_text(a.bulk_size())}", font(mut v, 14.0, ui.FACE_MEDIUM, 0.84))
     v.spacer("listGap", .Fill, .Fixed(14.0))
     v.scroll("selectedPaths", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
         for node in a.bulk.nodes {
@@ -683,8 +681,8 @@ priv fn bulk_review(a: App, mut v: ui.View<Msg>, w: f32) {
         }
     }
     v.spacer("actionsGap", .Fill, .Fixed(12.0))
-    if a.bulk.pending > 0 {
-        v.text("progress", "Moving to Trash · ${a.bulk.pending} left", font(mut v, 13.0, ui.FACE_MEDIUM, 0.9))
+    if a.busy {
+        v.text("progress", "Moving to Trash · ${a.moves.left()} left", font(mut v, 13.0, ui.FACE_MEDIUM, 0.9))
         return
     }
     v.text("notice", "Check the paths before you confirm.", font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
@@ -699,11 +697,11 @@ priv fn bulk_review(a: App, mut v: ui.View<Msg>, w: f32) {
 /// What the last action did, and the folders that are checked for the next one.
 priv fn selection(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
     v.col("checked", ui.Box { gap: 1.0 }) { mut v =>
-        if a.note != "" { v.text("note", a.note, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8)); v.spacer("ns", .Fill, .Fixed(10.0)) }
+        if a.note != "" { v.text_box("note", a.note, .Fixed(w), .Hug, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8)); v.spacer("ns", .Fill, .Fixed(10.0)) }
         if a.filters.shelf == .Cleanup && a.note == "" && !a.results.is_empty() {
             v.row("selection", ui.Box { w: .Fixed(w), h: .Fixed(28.0), align: .Center, gap: 6.0 }) { mut v =>
                 if a.bulk.nodes.is_empty() {
-                    v.text("help", if std.os.target_os() == 2 { "Select a folder to review in File Explorer" } else if d.all_remote() { "Read only · select a folder to inspect it" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
+                    v.text("help", if std.os.target_os() == 2 { "Select a folder to review in File Explorer" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
                 } else {
                     v.text("total", "${a.bulk.nodes.len()} selected · ${size_text(a.bulk_size())}", font(mut v, 12.0, ui.FACE_SEMIBOLD, 1.0))
                     v.space()
@@ -822,16 +820,19 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
             v.text("back", if it.kind == .Tree { "Review only · no files will move" } else if d.bloat(node) == 0 { "Outside the current filters" } else { it.kind.remedy() }, font(mut v, 12.5, ui.FACE_REGULAR, 0.72))
         } else { v.text("back", "Leech cannot tell if you need it", font(mut v, 12.5, ui.FACE_REGULAR, 0.72)) }
         v.spacer("gap", .Fill, .Fixed(if a.h < 695.0 { 6.0 } else { 12.0 }))
-        if a.note != "" { v.text("note", a.note, font(mut v, 12.0, ui.FACE_MEDIUM, 0.9)); v.spacer("ng", .Fill, .Fixed(8.0)) }
-        if link != "" && item is .Some(it) && it.kind == .Tree && d.is_remote(node) { open_thread(mut v, link, .Fixed(w - 34.0), 34.0, plain); return }
-        if d.is_remote(node) { v.text("there", fit(mut v, "Run `leech report` on ${a.host_of(node)} to clean up.", w - 36.0, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), font(mut v, 12.5, ui.FACE_MEDIUM, 0.9)); return }
+        if a.note != "" { v.text_box("note", a.note, .Fixed(w - 34.0), .Hug, font(mut v, 12.0, ui.FACE_MEDIUM, 0.9)); v.spacer("ng", .Fill, .Fixed(8.0)) }
+        // Only a folder of this computer can be shown in another app here.
+        let far = d.is_remote(node)
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
             let can_trash = d.can_trash(node)
             if can_trash {
                 let red = v.style(ui.Style { radius: 8.0, font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), text_trim: .Cap, pad: ui.Insets.xy(2.0, 5.0), opacity: if a.reading { 0.4 } else { 1.0 }, color: .Some(ink(if a.armed { DEEP } else { BONE }, 1.0)), bg: .Some(if a.armed { ink(BONE, 1.0) } else { ink(FRESH, 1.0) }), hover_bg: .Some(if a.armed { ink(0xffffff, 1.0) } else { ink(0xec2a40, 1.0) }) })
                 let text = if a.reading { "Scanning…" } else if a.busy { "Moving…" } else if a.armed { "Confirm move to Trash" } else { "Move to Trash" }
-                v.button_box("drain", text, .Fixed(w - 34.0 - 84.0), .Fixed(34.0), red, .Drain)
+                let room = if far { w - 34.0 } else { w - 34.0 - 84.0 }
+                let all = if far && !a.reading && !a.busy { "$text on ${a.host_of(node)}" } else { text }
+                v.button_box("drain", fit(mut v, all, room - 12.0, ui.Font.sized(13.0, ui.FACE_SEMIBOLD), .End), .Fixed(room), .Fixed(34.0), red, .Drain)
             }
+            if far { if !can_trash { open_thread(mut v, link, .Fixed(w - 34.0), 34.0, plain) }; return }
             let half = link != "" && !can_trash
             v.button_box("reveal", if can_trash { "Reveal" } else if std.os.target_os() == 2 { "Show in File Explorer" } else if std.os.linux() { "Show in Folder" } else { "Show in Finder" }, .Fixed(if can_trash { 76.0 } else if half { (w - 42.0) * 0.46 } else { w - 34.0 }), .Fixed(34.0), plain, .Reveal)
             if half { open_thread(mut v, link, .Fixed((w - 42.0) * 0.54), 34.0, plain) }

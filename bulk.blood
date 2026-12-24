@@ -4,13 +4,10 @@ namespace leech
 struct Bulk {
     nodes: Vec<u32> = []
     review: bool = false
-    pending: u64 = 0
-    failed: u64 = 0
-    moved: u64 = 0
 }
 
 fn Disk.can_trash(d: Disk, node: u32) -> bool {
-    if std.os.target_os() == 2 || d.is_remote(node) { return false }
+    if std.os.target_os() == 2 { return false }
     let .Some(ix) = d.item_at(node) else { return false }
     let it = d.items[ix]
     !d.is_top(node) && it.matched && it.kind.drains() && d.is_dir(node) && d.bloat(node) > 0
@@ -43,27 +40,5 @@ fn App.move_folders(mut a: App) {
             return
         }
     }
-    a.busy = true
-    a.bulk.pending = a.bulk.nodes.len()
-    a.bulk.failed = 0
-    a.bulk.moved = 0
-    for node in a.bulk.nodes { a.jobs.push(.Trash { node, path: a.disk.path(node) }) }
-}
-
-/// The worker sends one result per folder. Leave failures on disk and update the
-/// map once, after all replies arrive, including when only some moves succeed.
-fn App.folder_done(mut a: App, node: u32, problem: str) {
-    if problem == "" {
-        a.bulk.moved += a.disk.bytes(node)
-        a.remove(node)
-    } else { a.bulk.failed += 1 }
-    a.bulk.pending -= 1
-    if a.bulk.pending != 0 { return }
-    a.busy = false
-    let bytes = a.bulk.moved
-    let failed = a.bulk.failed
-    a.bulk = Bulk {}
-    a.note = if failed == 0 { "${size_text(bytes)} moved to Trash." } else { "${size_text(bytes)} moved · $failed failed." }
-    a.after_trash(bytes)
-    a.settle()
+    a.move_all(a.bulk.nodes.clone())
 }
