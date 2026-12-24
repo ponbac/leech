@@ -123,7 +123,7 @@ static UiUiaApi  g_uia_api  = { 0 };
 
 static BOOL CALLBACK uia_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     (void)once; (void)param; (void)ctx;
-    HMODULE m = LoadLibraryW(L"uiautomationcore.dll");
+    HMODULE m = LoadLibraryExW(L"uiautomationcore.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (m) {
         g_uia_api.mod = m;
         g_uia_api.return_provider    = (PFN_UiaReturnRawElementProvider)(void *)GetProcAddress(m, "UiaReturnRawElementProvider");
