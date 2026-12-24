@@ -31,7 +31,7 @@ fn judge_item(d: Disk, it: Item, path: str, git: Git) -> Verdict {
     if !plain_path(path) { return because(.Review, "Its path holds characters that a command could get wrong") }
     if git == .Tracked { return because(.Keep, "Git tracks files in it") }
     if d.blocked(it) is .Some(v) { return v }
-    if !d.built_here(it) { return because(.Review, shared_reason(it.kind)) }
+    if !d.built_here(it) { return because(.Review, if d.left_behind(it) { LEFT_BEHIND } else { shared_reason(it.kind) }) }
     if own_files(it.kind, d.name(it.node)) is .Some(reason) { return because(.Review, reason) }
     if git == .Unknown { return because(.Review, "Git did not answer") }
     if git == .NotIgnored { return because(.Review, "Git does not ignore it") }
@@ -72,6 +72,14 @@ priv fn own_files(kind: Kind, name: str) -> Option<str> {
     .None
 }
 
+priv const LEFT_BEHIND: str = "A program left it behind. Look through it first"
+
+/// Whether the item is what `Temp` or the folder for crash dumps holds on Windows. Nothing makes it again.
+fn Disk.left_behind(d: Disk, it: Item) -> bool {
+    if d.part_of(it.node) is .Some(p) && !p.on_windows() { return false }
+    it.kind == .Caches && (std.text.ascii_lower_str(d.name(it.node)) == "crashdumps" || std.text.ascii_lower_str(d.name(d.parent(it.node))) == "temp")
+}
+
 priv fn shared_reason(kind: Kind) -> str {
     match kind {
         .Go => "`go clean -cache` and `go clean -modcache` empty Go's caches, and the next build fills them"
@@ -98,7 +106,7 @@ fn git_says(path: str) -> Git needs { std.sys.Process, std.sys.Fs, Shell } {
 }
 
 /// Nothing for the root of a disk. `std.path.parent` does not know the paths of Windows.
-priv fn folder_around(path: str) -> Option<str> { try { .Some(std.path.parent_in(std.path.host_flavor(), path)?) } catch { std.NotFound {} => .None } }
+fn folder_around(path: str) -> Option<str> { try { .Some(std.path.parent_in(std.path.host_flavor(), path)?) } catch { std.NotFound {} => .None } }
 
 /// Whether the path is certain to name the same thing on a command line. `Disk.path` puts a
 /// replacement character where a name is not UTF-8.

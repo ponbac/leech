@@ -35,12 +35,12 @@ priv const OPTIONS: u64 = 0x21
 /// Lists a folder with sizes and times, hundreds of entries per call.
 pub shareable extern service Folder {
     @target(os: "windows") priv fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
-    @target(os: "windows") priv fn open_dir(@ptr path: [u16], access: u32, share: u32, security: u64, disposition: u32, flags: u32, template_handle: u64) -> u64 = "CreateFileW"
-    @target(os: "windows") priv fn case_info(handle: u64, kind: u32, mut info: WinCaseInfo, size: u32) -> i32 = "GetFileInformationByHandleEx"
-    @target(os: "windows") priv fn close_dir(handle: u64) -> i32 = "CloseHandle"
-    @target(os: "windows") priv fn first(@ptr path: [u16], mut data: std.sys.WinFindDataW) -> u64 = "FindFirstFileW"
-    @target(os: "windows") priv fn next_file(handle: u64, mut data: std.sys.WinFindDataW) -> i32 = "FindNextFileW"
-    @target(os: "windows") priv fn close_find(handle: u64) -> i32 = "FindClose"
+    @target(os: "windows") priv fn open(@ptr path: [u16], access: u32, share: u32, security: u64, disposition: u32, flags: u32, template_handle: u64) -> u64 = "CreateFileW"
+    @target(os: "windows") priv fn info(handle: u64, kind: u32, @ptr mut out: [u8], size: u32) -> i32 = "GetFileInformationByHandleEx"
+    @target(os: "windows") priv fn old_info(handle: u64, @ptr mut out: [u8]) -> i32 = "GetFileInformationByHandle"
+    @target(os: "windows") priv fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os: "windows") priv fn volume_at(@ptr path: [u16], @ptr mut name: [u16], units: u32) -> i32 = "GetVolumeNameForVolumeMountPointW"
+    @target(os: "windows") priv fn stored_size(@ptr path: [u16], mut high: u32) -> u32 = "GetCompressedFileSizeW"
     @target(os: "windows") priv fn last_error() -> u32 = "GetLastError"
     @target(os: "macos") priv fn read_some(fd: i32, mut want: Want, mut out: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
 }
@@ -149,20 +149,25 @@ pub struct Scan {
     priv next_id: std.sync.Atomic<u32>
     priv idle: std.sync.Atomic<u32>
     priv stop: std.sync.Atomic<bool>
+    /// The files counted so far on Windows, a bit for each. A listing there does not say how many names a file has.
+    priv seen: Vec<std.sync.Mutex<std.Map<u64, u64>>>
 }
 
 pub fn Scan.new() -> Scan {
+    let seen: Vec<std.sync.Mutex<std.Map<u64, u64>>> = []
+    if std.os.target_os() == 2 { for _ in 0..SEEN_SHARDS { seen.push(std.sync.Mutex.new(std.Map.new<u64, u64>())) } }
     Scan {
         todo: std.sync.Channel.unbounded<Work>(), found: std.sync.Channel.unbounded<Batch>()
         open: std.sync.Atomic.new(0u64), next_id: std.sync.Atomic.new(1u32)
-        idle: std.sync.Atomic.new(0u32), stop: std.sync.Atomic.new(false)
+        idle: std.sync.Atomic.new(0u32), stop: std.sync.Atomic.new(false), seen
     }
 }
 
 pub fn Scan.close(move s: Scan) {
-    let Scan { todo, found, .. } = move s
+    let Scan { todo, found, seen, .. } = move s
     (move todo).release()
     (move found).release()
+    for m in move seen { let _ = (move m).into_inner() }
 }
 
 pub fn Scan.cancel(s: Scan) { s.stop.store(true, .Release) }
@@ -253,7 +258,7 @@ priv fn Scan.send(s: Scan, mut out: Batch) {
 priv fn Scan.list(s: Scan, job: Work, enter: std.Set<str>, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
     let me = Listed { id: job.id, identity: job.identity, loose: 0, files: 0, newest: 0, marks: 0, kids_at: out.kids.len().to_u32(), links_at: out.links.len().to_u32() }
     if std.os.target_os() == 2 {
-        s.list_windows(job, mut me, mut mine, mut out)
+        s.list_windows(job, mut buf, mut me, mut mine, mut out)
     } else if std.os.linux() {
         s.list_linux(job, enter, mut buf, mut me, mut mine, mut out)
     } else {
@@ -353,11 +358,20 @@ priv fn path_of(job: Work, name: [u8]) -> std.bytes.Bytes {
 
 priv fn Scan.add_entry(s: Scan, job: Work, dir: std.os.DirFd, e: Entry, name: [u8], mut me: Listed, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc } {
     if e.mounted { me.marks = me.marks | MOUNT; return }
+    add_marks(dir, e, name, mut me)
+    s.count_entry(job, e, name, mut me, mut mine, mut out)
+}
+
+/// What the entry says about the folder `dir` around it.
+fn add_marks(dir: std.os.DirFd, e: Entry, name: [u8], mut me: Listed) needs { std.os.Libc } {
     let here = (e.flags & DATALESS) == 0
     let mark = mark_of(name, e.regular)
     if mark != CACHE_TAG || e.regular && here && valid_cache_tag(dir, e.ino) { me.marks = me.marks | mark }
     if mark == GIT && e.regular && here && linked_tree(dir) { me.marks = me.marks | LINKED }
-    if !here {
+}
+
+fn Scan.count_entry(s: Scan, job: Work, e: Entry, name: [u8], mut me: Listed, mut mine: Vec<Work>, mut out: Batch) {
+    if (e.flags & DATALESS) != 0 {
         me.marks = me.marks | OFFLINE
         if e.dir { return }
     }
@@ -406,6 +420,13 @@ priv fn linked_tree(dir: std.os.DirFd) -> bool needs { std.os.Libc } {
     } catch { std.os.Errno { .. } => false }
 }
 
+/// The inode, or what stands for it in a scan on Windows.
+fn stat_id(st: std.sys.CStat) -> u64 {
+    if std.os.target_os() != 2 { return std.sys.stat_ino(st) }
+    let id = std.sys.win_stat_number(st)
+    win_id(id.low, id.high)
+}
+
 /// Only the fixed header is significant. See https://bford.info/cachedir/
 priv fn valid_cache_tag(dir: std.os.DirFd, ino: u64) -> bool needs { std.os.Libc } {
     let header = "Signature: 8a477f597d28d172789f06886806bc55"
@@ -414,7 +435,7 @@ priv fn valid_cache_tag(dir: std.os.DirFd, ino: u64) -> bool needs { std.os.Libc
         defer std.os.close_quiet(move file)
         // Recheck the opened file, since the name can change after enumeration.
         let st = file.fstat()?
-        if ino == 0 || std.sys.stat_ino(st) != ino || (std.sys.stat_mode(st) & 0xF000) != 0x8000 { return false }
+        if ino == 0 || stat_id(st) != ino || (std.sys.stat_mode(st) & 0xF000) != 0x8000 { return false }
         if std.os.target_os() == 1 && (std.sys.stat_flags(st) & DATALESS) != 0 { return false }
         let bytes = std.bytes.Bytes.zeroed(header.len())
         let n = { let buf: [u8] = bytes.slice_mut(0, header.len()); file.read(mut buf)? }

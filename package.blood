@@ -2,10 +2,10 @@ Package {
     name: "leech"
     entry: "leech.main"
     ffi: Ffi {
-        symbols: ["blood_mac_register_material", "blood_linux_register_material", "leech_set_dock_icon", "leech_fonts", "getattrlistbulk", "statfs", "GetFileAttributesW", "CreateFileW", "GetFileInformationByHandleEx", "CloseHandle", "FindFirstFileW", "FindNextFileW", "FindClose", "GetLastError", "GetDiskFreeSpaceExW", "ShellExecuteW", "CoInitializeEx", "CoUninitialize", "ILCreateFromPathW", "ILFree", "SHOpenFolderAndSelectItems", "GetFinalPathNameByHandleW", "GetEnvironmentVariableW", "sqlite3_*", "memcpy"]
+        symbols: ["blood_mac_register_material", "blood_linux_register_material", "leech_set_dock_icon", "leech_fonts", "getattrlistbulk", "statfs", "GetFileAttributesW", "CreateFileW", "GetFileInformationByHandle", "GetFileInformationByHandleEx", "CloseHandle", "GetVolumeNameForVolumeMountPointW", "GetCompressedFileSizeW", "GetLastError", "GetDiskFreeSpaceExW", "ShellExecuteW", "CoInitializeEx", "CoUninitialize", "ILCreateFromPathW", "ILFree", "SHOpenFolderAndSelectItems", "GetFinalPathNameByHandleW", "GetEnvironmentVariableW", "sqlite3_*", "memcpy", "leech_recycle"]
         macos: Link { c_sources: ["packaging/dock.m"], c_flags: ["-std=c23", "-fobjc-arc"], frameworks: ["AppKit"] }
         linux: Link { c_sources: ["linux/fonts.c"], c_flags: ["-std=c23"] }
-        windows: Link { c_sources: ["windows/link.c"] }
+        windows: Link { c_sources: ["windows/link.c", "windows/recycle.c"], c_flags: ["-std=c23"] }
     }
     toolchain: "0.0.22"
     deps: [
