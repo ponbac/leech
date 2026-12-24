@@ -133,7 +133,7 @@ test "a cleanup on Windows moves a folder to the Recycle Bin, where Restore find
         let dir = std.r#test.TempDir.with_prefix("leech")?
         defer std.r#test.TempDir.close_quiet(move dir)
         // The bin remembers the full name, and the temp folder of a build server can be `RUNNER~1`.
-        let root = windows_real(dir.path()) ?? ""
+        let root = windows_real(dir.path()) ?? dir.path()
         put("$root/å app/package.json")?
         put("$root/å app/node_modules/a b/index.js")?
         let d = read_disk(root)
