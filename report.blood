@@ -1,0 +1,439 @@
+/// `leech report` and `leech worktrees`: what fills a disk and what can go, for people and for
+/// agents. Both only read. They print commands and never run one that deletes.
+namespace leech
+
+/// See what fills a disk, and what is safe to delete. Nothing here deletes.
+@cli.Command(name: "leech", after_help: "leech [PATH] without a command opens the window.\n\nLevels: safe means that a tool makes it again. review means look first. keep means that it holds something that exists nowhere else.")
+@derive(cli.Command) pub enum Cli {
+    /// Show what fills a disk and what is safe to delete
+    Report {
+        @cli.Command(positional: true, help: "Folder to read", default: "/") path: str
+        @cli.Command(help: "Print one JSON object") json: bool
+        @cli.Command(value_name: "SIZE", help: "Leave out what is smaller, such as 500M or 2G", default: "50M") min_size: Size
+        @cli.Command(value_name: "DAYS", help: "Leave out what changed in the last DAYS days", default: "0") older_than: u64
+        @cli.Command(help: "Only this level") level: Option<Level>
+        @cli.Command(value_name: "N", help: "Print the largest N of every list, or 0 for all. Totals always count everything", default: "25") limit: u64
+    }
+    /// Check which linked Git worktrees can go
+    Worktrees {
+        @cli.Command(positional: true, help: "Folder to read", default: "/") path: str
+        @cli.Command(help: "Print one JSON object") json: bool
+        @cli.Command(help: "Ask GitHub for the pull requests, with gh. Without it no worktree is safe") online: bool
+        @cli.Command(help: "Only this level") level: Option<Level>
+        @cli.Command(value_name: "N", help: "Print the largest N, or 0 for all. Totals always count everything", default: "25") limit: u64
+    }
+}
+
+/// Whether the words after `leech` name a command. A folder of that name opens as `./report`.
+fn is_command(word: str) -> bool { COMMANDS.contains(word) }
+
+/// The names in `Cli`, and what its parser answers by itself.
+priv const COMMANDS: Vec<str> = ["report", "worktrees", "help", "--help", "-h", "--help-all"]
+
+@derive(Copy) pub struct Size { bytes: u64 }
+
+impl cli.Value for Size {
+    fn kind() -> cli.Kind { cli.Kind.One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = if texts.is_empty() { "" } else { texts[texts.len() - 1].clone() }
+        let .Some(bytes) = parse_size(text) else { fail cli.ValueError { text, expected: "a size, such as 500M or 2G" } }
+        Size { bytes }
+    }
+    fn choices() -> Vec<str> { [] }
+}
+
+/// `50M`, `1.5 GB` or `800` in bytes.
+fn parse_size(text: str) -> Option<u64> {
+    let word = std.text.lower(text.trim())
+    let end = word.len()
+    if word.ends_with("b") { end -= 1 }
+    let scale: f64 = 1.0
+    if end > 0 {
+        let unit: f64 = match word.byte(end - 1) { 'k' => 1.0e3, 'm' => 1.0e6, 'g' => 1.0e9, 't' => 1.0e12, _ => 0.0 }
+        if unit > 0.0 { scale = unit; end -= 1 }
+    }
+    let n = try { std.num.parse_f64(word[0..end].trim())? } catch { std.Malformed { .. } => return .None }
+    if n >= 0.0 && n * scale < 1.0e18 { .Some((n * scale + 0.5).to_u64()) } else { .None }
+}
+
+/// The version of the JSON. It goes up when a field changes its meaning or goes away.
+priv const SCHEMA: u64 = 1
+
+@derive(std.Json) pub struct Drive { device: str, path: str, total: u64, free: u64 }
+
+/// Something that takes space. `path` is absolute.
+@derive(std.Json) pub struct Found {
+    path: str
+    /// Stays the same between versions. `label` is for people.
+    kind: str
+    label: str
+    bytes: u64
+    /// Days since the last change.
+    days: u64
+    @std.Json(flatten: true) verdict: Verdict
+    /// The volume that gets the space back.
+    device: str
+}
+
+@derive(std.Json) pub struct Large { path: str, bytes: u64, days: u64 }
+
+@derive(Copy, std.Json) pub struct Totals { safe: Total = Total {}, review: Total = Total {}, keep: Total = Total {} }
+@derive(Copy, std.Json) pub struct Total { count: u64 = 0, bytes: u64 = 0 }
+
+@derive(std.Json) pub struct Report {
+    schema: u64
+    root: str
+    bytes: u64
+    files: u64
+    /// Folders that could not be read, whose space is missing here.
+    unreadable: u64
+    volumes: Vec<Drive>
+    /// The items only. No item is inside another one.
+    totals: Totals
+    items: Vec<Found>
+    /// The folders that hold the most. One can be inside another.
+    folders: Vec<Large>
+    /// Large files outside all items.
+    large_files: Vec<Large>
+    worktrees: Total
+    /// Docker's own count. It is not part of `totals`.
+    docker: Vec<DockerUse>
+    notes: Vec<str>
+}
+
+@derive(std.Json) pub struct Tree {
+    path: str
+    /// Nothing on a detached head.
+    branch: str
+    bytes: u64
+    days: u64
+    @std.Json(flatten: true) verdict: Verdict
+    local: Local
+    /// Whether a remote has the commit, as far as Git or GitHub said.
+    pushed: bool
+    pull_request: Pull
+}
+
+@derive(std.Json) pub struct TreeReport { schema: u64, root: str, online: bool, totals: Totals, worktrees: Vec<Tree> }
+
+fn Totals.add(mut t: Totals, level: Level, bytes: u64) {
+    match level {
+        .Safe => { t.safe.count += 1; t.safe.bytes += bytes }
+        .Review => { t.review.count += 1; t.review.bytes += bytes }
+        .Keep => { t.keep.count += 1; t.keep.bytes += bytes }
+    }
+}
+
+/// Enough to keep the disk busy with Git's small reads.
+priv const CHECKS: u64 = 16
+
+pub fn run_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume } {
+    // `help report` is `report --help`.
+    let words = args.clone()
+    if words[0] == "help" { words = args.view_of()[1..args.len()].to_vec(); words.push("--help") }
+    let command = try { cli.parse<Cli>(words)? } catch { u => return cli.report(u) }
+    match command {
+        .Report { path, json, min_size, older_than, level, limit } => {
+            let .Some(d) = scanned(path) else { return 1 }
+            let r = report(d, min_size.bytes, older_than)
+            if level is .Some(only) { r.items.retain(|i: Found| -> bool { i.verdict.level == only }) }
+            if json { cut(mut r.items, limit) ; cut(mut r.folders, limit); cut(mut r.large_files, limit); print(std.json.encode(r)) } else { print(r.text(limit)) }
+        }
+        .Worktrees { path, json, online, level, limit } => {
+            let .Some(d) = scanned(path) else { return 1 }
+            let r = tree_report(d, online)
+            if level is .Some(only) { r.worktrees.retain(|t: Tree| -> bool { t.verdict.level == only }) }
+            if json { cut(mut r.worktrees, limit); print(std.json.encode(r)) } else { print(r.text(limit)) }
+        }
+    }
+}
+
+priv fn cut<T>(mut list: Vec<T>, limit: u64) { if limit > 0 { list.truncate(limit) } }
+
+priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("$text\n")?; 0 } catch { std.sys.IoError { .. } => 1 }
+}
+
+/// Everything below the path that the user typed, or nothing and a message.
+priv fn scanned(path: str) -> Option<Disk> needs { std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder } {
+    let root = absolute(path)
+    if !(std.sys.Fs.exists(root) ?? false) { std.sys.Stdio.eprintln("leech: $root does not exist"); return .None }
+    let d = Disk.new(real_root(root), seconds_now())
+    d.read()
+    d.finish()
+    if (d.nodes[0].marks & DENIED) != 0 && d.nodes.len() == 1 { std.sys.Stdio.eprintln("leech: cannot read $root"); return .None }
+    .Some(move d)
+}
+
+fn report(d: Disk, min: u64, older: u64) -> Report needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Volume } {
+    let mounts = linux_disks(d.root)
+    let volumes: Vec<Drive> = []
+    for m in one_per_pool(mounts) { let s = space_at(m.path); volumes.push(Drive { device: m.disk(), path: m.path.clone(), total: s.total, free: s.free }) }
+    if mounts.is_empty() { let s = space_of(d.root); volumes.push(Drive { device: "", path: d.root.clone(), total: s.total, free: s.free }) }
+
+    let totals = Totals {}
+    let items: Vec<Found> = []
+    let taken = std.Set.new<u32>()
+    for p in places() {
+        let .Some(node) = d.find(p.path) else { continue }
+        let _ = taken.insert(node)
+        let list: Vec<u32> = if p.inside { d.kids(node) } else { [node] }
+        for n in list {
+            let days = days_since(d.nodes[n.to_u64()].newest, d.now)
+            if d.bytes(n) < std.num.max(min, 1) || days < older { continue }
+            items.push(Found { path: d.path(n), kind: p.kind.clone(), label: p.label.clone(), bytes: d.bytes(n), days, verdict: Verdict { level: .Review, reason: p.reason.clone() }, device: holder(mounts, d.path(n)) })
+        }
+    }
+    let picked: Vec<Item> = []
+    for it in d.items {
+        if it.kind == .Tree || d.bytes(it.node) < std.num.max(min, 1) || it.age_days(d.now) < older || d.inside(it.node, taken) { continue }
+        picked.push(it)
+    }
+    let found = std.tasks.for_n_bounded(picked.len(), CHECKS, |i: u64| -> Found {
+        let it = picked[i]
+        let path = usual_path(d.path(it.node))
+        Found { path, kind: it.kind.slug(), label: it.kind.label(), bytes: d.bytes(it.node), days: it.age_days(d.now), verdict: judge_item(d, it, path, git_says(path)), device: holder(mounts, path) }
+    })
+    for f in move found { items.push(move f) }
+    items.sort_by { (a: Found, b: Found) -> Ordering => b.bytes.cmp(a.bytes) }
+    for i in items { totals.add(i.verdict.level, i.bytes) }
+
+    let notes: Vec<str> = []
+    if d.denied > 0 { notes.push("Folders that could not be read, whose space is missing here: ${count_text(d.denied)}.") }
+    let trees = Total {}
+    for it in d.items { if it.kind == .Tree { trees.count += 1; if !d.in_tree(it.node) { trees.bytes += d.bytes(it.node) } } }
+    Report {
+        schema: SCHEMA, root: usual_path(d.root), bytes: d.bytes(0), files: d.files, unreadable: d.denied, volumes, totals, items
+        folders: d.heavy(), large_files: d.large(min, older, taken), worktrees: trees, docker: docker(d.root, mut notes), notes
+    }
+}
+
+/// The disk of the innermost mount that holds `path`.
+priv fn holder(mounts: Vec<Mount>, path: str) -> str {
+    let best = ""
+    let device = ""
+    for m in mounts { if within(path, m.path) && m.path.len() >= best.len() { best = m.path.clone(); device = m.disk() } }
+    device
+}
+
+/// Folders outside any project that fill up on a Linux machine.
+pub struct Place { path: str, kind: str, label: str, reason: str, inside: bool = false }
+
+/// `inside` places are lists of things that do not belong together, so each one counts by itself.
+pub fn places() -> Vec<Place> {
+    if !std.os.linux() { return [] }
+    [
+        Place { path: "/tmp", kind: "temporary", label: "Temporary files", reason: "Programs that still run can use it", inside: true }
+        Place { path: "/var/tmp", kind: "temporary", label: "Temporary files", reason: "Programs that still run can use it", inside: true }
+        Place { path: "/var/cache/pacman/pkg", kind: "pacman", label: "Pacman packages", reason: "`paccache -r` keeps the last three versions of each package" }
+        Place { path: "/var/cache/apt/archives", kind: "apt", label: "Apt packages", reason: "`apt-get clean` empties it" }
+        Place { path: "/var/log/journal", kind: "journal", label: "System journal", reason: "`journalctl --vacuum-size=500M` keeps the newest entries" }
+        Place { path: "/var/lib/systemd/coredump", kind: "coredumps", label: "Core dumps", reason: "Memory of programs that crashed. `coredumpctl list` names them" }
+    ]
+}
+
+/// One line of `docker system df`.
+@derive(std.Json) pub struct DockerUse { kind: str, label: str, count: u64, bytes: u64, reclaimable: u64, @std.Json(flatten: true) verdict: Verdict }
+
+/// Reads what `docker system df --format json` prints, one object per line.
+fn docker_uses(text: str) -> Vec<DockerUse> {
+    let out: Vec<DockerUse> = []
+    for line in text.split("\n") {
+        if line.trim() == "" { continue }
+        let row = try {
+            let c = std.json.Cursor.new(std.bytes.of_str(line).view_of())
+            (c.field("Type")?.as_str()?, c.field("TotalCount")?.as_str()?, c.field("Size")?.as_str()?, c.field("Reclaimable")?.as_str()?)
+        } catch { std.json.Bad { .. } => continue }
+        let (label, count, size, free) = row
+        let reclaimable = docker_bytes(free)
+        let (kind, verdict) = match label {
+            "Images" => ("images", Verdict { level: .Review, reason: "`docker image prune -a` removes the images that no container uses" })
+            "Containers" => ("containers", Verdict { level: .Review, reason: "A stopped container can hold files that exist nowhere else" })
+            "Build Cache" => ("build-cache", Verdict { level: .Safe, reason: "Comes back with the next docker build", command: if reclaimable > 0 { .Some("docker builder prune -af") } else { .None } })
+            _ => ("volumes", Verdict { level: .Keep, reason: "Volumes hold databases and other data of the apps" })
+        }
+        out.push(DockerUse { kind, label, count: try { std.num.parse_u64(count)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }, bytes: docker_bytes(size), reclaimable, verdict })
+    }
+    out
+}
+
+/// `14.77GB (58%)` in bytes. Docker counts in thousands, as Leech does.
+fn docker_bytes(text: str) -> u64 { parse_size(text.split(" ")[0]) ?? 0 }
+
+/// Docker's folders are not readable for a user, so Docker itself says what is in them.
+priv fn docker(root: str, mut notes: Vec<str>) -> Vec<DockerUse> needs { std.sys.Process } {
+    let .Some(home) = ask("docker", ["info", "--format", "{{.DockerRootDir}}"]) else { return [] }
+    if !within(home, root) { return [] }
+    if ask("docker", ["system", "df", "--format", "json"]) is .Some(text) { return docker_uses(text) }
+    notes.push("Docker did not say what it uses.")
+    []
+}
+
+priv fn ask(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    for a in args { std.sys.arg(mut cmd, a) }
+    output(cmd)
+}
+
+fn tree_report(d: Disk, online: bool) -> TreeReport needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+    let trees: Vec<Item> = []
+    for it in d.items { if it.kind == .Tree { trees.push(it) } }
+    let found = std.tasks.for_n_bounded(trees.len(), CHECKS, |i: u64| -> Tree {
+        let it = trees[i]
+        let path = usual_path(d.path(it.node))
+        let r = review_tree(path)
+        // GitHub cannot change the verdict on the others.
+        if online && (r.local == .Clean || r.local == .Ignored) && r.held == "" && !r.main { r.ask_github(path) }
+        let verdict = judge_tree(d, it, path, r)
+        Tree { path, branch: r.branch.clone(), bytes: d.bytes(it.node), days: it.age_days(d.now), verdict, local: r.local, pushed: r.remote.has_head() || r.pull.state == .Merged, pull_request: r.pull }
+    })
+    let totals = Totals {}
+    for t in found { totals.add(t.verdict.level, t.bytes) }
+    TreeReport { schema: SCHEMA, root: usual_path(d.root), online, totals, worktrees: found }
+}
+
+/// Whether the worktree at `node` is inside another one.
+priv fn Disk.in_tree(d: Disk, node: u32) -> bool {
+    let at = node
+    while at != 0 { at = d.parent(at); if (d.nodes[at.to_u64()].marks & LINKED) != 0 { return true } }
+    false
+}
+
+/// The node of an absolute path, when the scan has it.
+fn Disk.find(d: Disk, path: str) -> Option<u32> {
+    if within(path, d.root) { d.find_from(0, path[(if d.root == "/" { 0 } else { d.root.len() })..path.len()].clone()) } else { .None }
+}
+
+/// The node at `path` below the folder `node`.
+fn Disk.find_from(d: Disk, node: u32, path: str) -> Option<u32> {
+    let at = node
+    for part in path.split("/") {
+        if part == "" { continue }
+        at = for k in d.kids(at) { if d.name(k) == part { break k } } else { return .None }
+    }
+    .Some(at)
+}
+
+fn Disk.kids(d: Disk, node: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let k = d.nodes[node.to_u64()].first
+    while k != NONE { out.push(k); k = d.nodes[k.to_u64()].next }
+    out
+}
+
+/// Whether `node` is one of `set` or below one.
+priv fn Disk.inside(d: Disk, node: u32, set: std.Set<u32>) -> bool {
+    let at = node
+    while !set.contains(at) { if at == 0 { return false }; at = d.parent(at) }
+    true
+}
+
+/// The folders that say where the space is. One that only passes it on to a single folder says
+/// nothing, and an item is in the list of items.
+fn Disk.heavy(d: Disk) -> Vec<Large> needs { std.sys.Fs } {
+    let least = std.num.max(d.bytes(0) / 100, 1)
+    let out: Vec<Large> = []
+    let todo: Vec<u32> = d.kids(0)
+    while !todo.is_empty() {
+        let n = try { todo.pop()? } catch { NotFound {} => break }
+        if !d.is_dir(n) || d.bytes(n) < least || d.nodes[n.to_u64()].role == BLOAT { continue }
+        let most: u64 = 0
+        for k in d.kids(n) { if d.is_dir(k) { most = std.num.max(most, d.bytes(k)) }; todo.push(k) }
+        if most < d.bytes(n) / 10 * 9 { out.push(d.large_at(n)) }
+    }
+    out.sort_by { (a: Large, b: Large) -> Ordering => b.bytes.cmp(a.bytes) }
+    out
+}
+
+/// The files of at least `min` bytes that are in no item.
+priv fn Disk.large(d: Disk, min: u64, older: u64, taken: std.Set<u32>) -> Vec<Large> needs { std.sys.Fs } {
+    let out: Vec<Large> = []
+    for i in 1..d.nodes.len() {
+        let n = d.nodes[i]
+        if n.dir || n.role == INSIDE || n.role == UNSEEN || n.bytes < std.num.max(min, BIG_FILE) || d.inside(i.to_u32(), taken) { continue }
+        let f = d.large_at(i.to_u32())
+        if f.days >= older { out.push(move f) }
+    }
+    out.sort_by { (a: Large, b: Large) -> Ordering => b.bytes.cmp(a.bytes) }
+    out
+}
+
+priv fn Disk.large_at(d: Disk, node: u32) -> Large needs { std.sys.Fs } {
+    Large { path: usual_path(d.path(node)), bytes: d.bytes(node), days: days_since(d.nodes[node.to_u64()].newest, d.now) }
+}
+
+priv const LEVELS: [Level; 3] = [.Safe, .Review, .Keep]
+
+/// The start of a row: a size and the columns after it.
+priv fn row(bytes: u64, columns: Vec<(str, u64)>) -> str {
+    let out = ""
+    std.text.push_pad_start(mut out, size_text(bytes), 9, std.text.Char(' '))
+    out.push(" ")
+    for (text, width) in columns { out.push(" "); std.text.push_pad_end(mut out, text, width, std.text.Char(' ')) }
+    out
+}
+
+/// One heading for each level, with its total and the first `limit` of `rows`.
+priv fn section(mut out: str, level: Level, total: Total, rows: Vec<str>, limit: u64) {
+    if rows.is_empty() { return }
+    out.push("\n${level.title()} · ${size_text(total.bytes)} in ${count_text(total.count)}\n")
+    put_rows(mut out, rows, limit)
+}
+
+priv fn put_rows(mut out: str, rows: Vec<str>, limit: u64) {
+    for i in 0..rows.len() {
+        if limit > 0 && i == limit { out.push("  … ${count_text(rows.len() - limit)} more. --limit 0 shows all\n"); break }
+        out.push(rows[i])
+    }
+}
+
+priv fn section_large(mut out: str, title: str, list: Vec<Large>, limit: u64) {
+    if list.is_empty() { return }
+    out.push("\n$title\n")
+    let rows: Vec<str> = []
+    for f in list { rows.push("${row(f.bytes, [(age_text(f.days), 14)])} ${f.path}\n") }
+    put_rows(mut out, rows, limit)
+}
+
+fn Totals.of(t: Totals, level: Level) -> Total { match level { .Safe => t.safe, .Review => t.review, .Keep => t.keep } }
+
+fn Report.text(r: Report, limit: u64) -> str {
+    let out = "${r.root} · ${size_text(r.bytes)} in ${count_text(r.files)} files\n"
+    for v in r.volumes { if v.total > 0 { out.push("  ${v.path}: ${size_text(v.free)} free of ${size_text(v.total)}\n") } }
+    for level in LEVELS {
+        let rows: Vec<str> = []
+        for i in r.items {
+            if i.verdict.level != level { continue }
+            let start = row(i.bytes, [(i.label.clone(), 17), (age_text(i.days), 14)])
+            // The reason of a safe item only says that a tool makes it again.
+            rows.push(if i.verdict.command is .Some(c) { "$start $c\n" } else { "$start ${i.path}\n           ${i.verdict.reason}\n" })
+        }
+        section(mut out, level, r.totals.of(level), rows, limit)
+    }
+    if !r.docker.is_empty() { out.push("\nDocker\n") }
+    for u in r.docker {
+        out.push("${row(u.bytes, [(u.label.clone(), 17), ("${size_text(u.reclaimable)} unused", 14)])} ${u.verdict.level.title()}. ${u.verdict.command ?? u.verdict.reason}\n")
+    }
+    section_large(mut out, "Largest folders", r.folders, limit)
+    section_large(mut out, "Largest files outside the lists above", r.large_files, limit)
+    if r.worktrees.count > 0 { out.push("\nLinked Git worktrees · ${size_text(r.worktrees.bytes)} in ${count_text(r.worktrees.count)}. `leech worktrees` checks them.\n") }
+    for n in r.notes { out.push("\n$n\n") }
+    out.push("\nLeech deletes nothing here.")
+    out
+}
+
+fn TreeReport.text(r: TreeReport, limit: u64) -> str {
+    let out = "Linked Git worktrees below ${r.root}\n"
+    for level in LEVELS {
+        let rows: Vec<str> = []
+        for t in r.worktrees {
+            if t.verdict.level != level { continue }
+            rows.push("${row(t.bytes, [(age_text(t.days), 14)])} ${t.path}\n           ${if t.branch == "" { "Detached HEAD" } else { t.branch.clone() }}: ${t.verdict.command ?? t.verdict.reason}\n")
+        }
+        section(mut out, level, r.totals.of(level), rows, limit)
+    }
+    if r.worktrees.is_empty() { out.push("\nNone found.\n") }
+    out.push(if r.online { "\nLeech deletes nothing here." } else { "\nLeech deletes nothing here. `--online` also asks GitHub for the pull requests." })
+    out
+}

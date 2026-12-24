@@ -54,6 +54,28 @@ Leech draws the disk as it scans. Larger tiles use more space. Red shows folders
 
 Worktrees and individual large files are for inspection only. Run Git checks only on repositories you trust. Local checks use cached remote information. The optional GitHub check uses an authenticated `gh` CLI to look up the commit and pull requests on GitHub. Leech does not fetch, push or remove worktrees.
 
+## Command line
+
+`leech report` and `leech worktrees` print what the window shows, for a terminal, a script or a coding agent. They only read: they print the command that frees the space and never run it.
+
+```sh
+leech report ~/dev                 # what takes the space, and what can go
+leech report / --json --min-size 1G
+leech worktrees ~/dev --online     # which Git worktrees can go
+```
+
+Every item has one of three levels:
+
+- **safe**: a tool makes it again. In a project this means that Git ignores it, that it holds no other checkout or disk, that Leech could read all of it and that the project did not change in the last day. Outside a Git repository only a `node_modules` next to a `package.json` and a `target` next to a `Cargo.toml` can be safe. Items at this level come with a command.
+- **review**: probably worth removing, after a look. The reason says what to check. Virtual environments, .NET `bin`, the shared caches of apps, Go and package managers, AI models and `/tmp` are here.
+- **keep**: Git tracks files in it, or it holds something that exists nowhere else.
+
+A worktree is safe only with `--online`, when GitHub has a merged pull request for exactly its commit. It must also have no local changes, no ignored files other than known build output and no other checkout in it, and nothing in it changed in the last day. A worktree inside another one counts in both.
+
+A file with several hard links, as pnpm makes them, counts once, for the folder where Leech finds it first. The space comes back when the last link is gone, so removing one of several worktrees can free less than its size.
+
+`--json` prints one object with `schema: 1`. Sizes are bytes, `level` is `safe`, `review` or `keep`, and `kind` keeps its name between versions while `label` is for people. `totals` adds up `items` before `--limit` and `--level`. `docker` holds Docker's own numbers and is not part of `totals`. The exit code is 0, 1 when the folder cannot be read or 2 for wrong arguments.
+
 ## Build for Windows
 
 Use Blood 0.0.22 on Linux or macOS to generate the Windows build files.
@@ -93,7 +115,7 @@ The window also needs the headers of the desktop libraries:
 
 The window looks the same as on a Mac. The shaders come in two languages, Metal in `liquid.blood` and WGSL in `wgsl.blood`, and the [fonts](linux/fonts/README.md) are close relatives of Apple's.
 
-A server needs none of this. `tools/linux.sh build --headless -- --release` leaves the window out, for `./leech PATH --time`.
+A server needs none of this. `tools/linux.sh build --headless -- --release` leaves the window out, for the [command line](#command-line).
 
 ## Development
 

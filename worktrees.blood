@@ -1,12 +1,58 @@
 /// Run only on request, off the window thread. Never fetch, push, delete, or run a shell.
 namespace leech
 
+@derive(Copy, Eq, std.Json) pub enum Local { @std.Json(rename_all: "lowercase") Unknown, Clean, Ignored, Changed }
+
+pub fn Local.text(l: Local) -> str {
+    match l { .Unknown => "Local state unknown", .Clean => "Clean", .Ignored => "Ignored files present", .Changed => "Local changes or untracked files" }
+}
+
+/// Where the commit is besides this machine. Only `Tip` is live, the rest is what Git last fetched.
+@derive(Copy, Eq) pub enum Remote { Unknown, Nowhere, Ahead, Upstream, Branch, Tip }
+
+fn Remote.has_head(r: Remote) -> bool { r == .Upstream || r == .Branch || r == .Tip }
+
+/// `Other` is a pull request that contains the commit but has a different head, which is weaker
+/// evidence.
+@derive(Copy, Eq, std.Json) pub enum PullState { @std.Json(rename_all: "lowercase") Unchecked, Unavailable, Missing, Other, Open, Merged, Closed }
+
+@derive(Copy, std.Json) pub struct Pull { state: PullState = .Unchecked, number: u64 = 0 }
+
+pub fn Pull.text(p: Pull) -> str {
+    match p.state {
+        .Unchecked => "PR not checked", .Unavailable => "GitHub did not answer. Check the origin and gh"
+        .Missing => "No PR for this commit", .Other => "No exact PR head"
+        .Open => "Open PR #${p.number}", .Merged => "Merged PR #${p.number}", .Closed => "Closed PR #${p.number}"
+    }
+}
+
 pub struct Review {
-    branch: str = "Unknown branch"
-    local: str = "Local state unknown"
-    remote: str = "Remote state unknown"
-    pr: str = "PR not checked"
-    verdict: str = "Keep · incomplete checks"
+    /// The commit that was checked.
+    head: str = ""
+    /// Nothing on a detached head.
+    branch: str = ""
+    local: Local = .Unknown
+    remote: Remote = .Unknown
+    /// Commits that the upstream does not have.
+    ahead: str = ""
+    pull: Pull = Pull {}
+    /// Why Git itself holds on to the worktree, or nothing.
+    held: str = ""
+    /// The folder that `git worktree` commands run in.
+    home: str = ""
+    /// Whether it is on the default branch.
+    main: bool = false
+    /// Ignored files and folders, below the worktree.
+    ignored: Vec<str> = []
+}
+
+pub fn Review.branch_text(r: Review) -> str { if r.head == "" { "Unknown branch" } else if r.branch == "" { "Detached HEAD" } else { r.branch.clone() } }
+
+pub fn Review.remote_text(r: Review) -> str {
+    match r.remote {
+        .Unknown => "Remote state unknown", .Nowhere => "No cached remote contains HEAD", .Ahead => "${r.ahead} ahead of upstream · cached"
+        .Upstream => "On upstream · cached", .Branch => "On a remote branch · cached", .Tip => "At a GitHub branch tip · live"
+    }
 }
 
 priv fn output(cmd: std.sys.Command) -> Option<str> needs { std.sys.Process } {
@@ -18,7 +64,8 @@ priv fn output(cmd: std.sys.Command) -> Option<str> needs { std.sys.Process } {
 
 priv fn git_at(path: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.command(if std.os.target_os() == 2 { "C:\\Program Files\\Git\\cmd\\git.exe" } else if std.os.linux() { "git" } else { "/usr/bin/git" })
-    std.sys.timeout(mut cmd, 6_000_000_000)
+    // `git status` in a large repository takes seconds, and several can run at once.
+    std.sys.timeout(mut cmd, 30_000_000_000)
     for a in ["--no-optional-locks", "--no-lazy-fetch", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", path.clone()] { std.sys.arg(mut cmd, a) }
     for a in args { std.sys.arg(mut cmd, a) }
     output(cmd)
@@ -51,63 +98,63 @@ priv fn github_at(slug: str, head: str, endpoint: str, query: str) -> Option<str
     output(cmd)
 }
 
-/// A PR that contains the commit but has a different head is weaker evidence.
-fn pr_status(rows: str, head: str) -> str {
-    let text = if rows == "" { "No PR for this commit" } else { "No exact PR head" }
+fn pull_of(rows: str, head: str) -> Pull {
+    let best = Pull { state: if rows == "" { .Missing } else { .Other } }
     for row in rows.split("\n") {
         let p = row.split("\t")
         if p.len() != 3 || p[0] != head { continue }
-        if p[1] == "open" { return "Open PR #${p[2]}" }
-        if p[1] == "merged" { text = "Merged PR #${p[2]}" }
-        if p[1] == "closed" && !text.starts_with("Merged") { text = "Closed PR #${p[2]}" }
+        let number = try { std.num.parse_u64(p[2])? } catch { std.Malformed { .. } => continue, std.Overflow { .. } => continue }
+        if p[1] == "open" { return Pull { state: .Open, number } }
+        if p[1] == "merged" { best = Pull { state: .Merged, number } }
+        if p[1] == "closed" && best.state != .Merged { best = Pull { state: .Closed, number } }
     }
-    text
+    best
 }
 
-fn review_tree(path: str, online: bool) -> Review needs { std.sys.Process, std.sys.Fs } {
+/// What Git on this machine knows about the worktree at `path`.
+fn review_tree(path: str) -> Review needs { std.sys.Process, std.sys.Fs } {
     let r = Review {}
     let .Some(dir) = git_at(path, ["rev-parse", "--absolute-git-dir"]) else { return r }
     if !dir.contains("/worktrees/") || !(std.sys.Fs.exists("$dir/commondir") ?? false) { return r }
     let .Some(head) = git_at(path, ["rev-parse", "--verify", "HEAD"]) else { return r }
-    let branch = git_at(path, ["branch", "--show-current"]) ?? ""
-    r.branch = if branch == "" { "Detached HEAD" } else { branch.clone() }
-    let locked = std.sys.Fs.exists("$dir/locked") ?? true
-    let in_progress = false
+    r.head = head
+    r.branch = git_at(path, ["branch", "--show-current"]) ?? ""
+    r.home = git_at(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) ?? ""
+    // Without a cached answer from the remote, the usual names are the best guess.
+    r.main = if git_at(path, ["rev-parse", "--abbrev-ref", "origin/HEAD"]) is .Some(name) { name == "origin/${r.branch}" } else { r.branch == "main" || r.branch == "master" }
     for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-apply", "rebase-merge", "sequencer", "index.lock"] {
-        if std.sys.Fs.exists("$dir/$marker") ?? true { in_progress = true }
+        if std.sys.Fs.exists("$dir/$marker") ?? true { r.held = "Git operation in progress" }
     }
-    let changed = git_at(path, ["status", "--porcelain=v1", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none"])
-    if changed is .Some(lines) {
-        r.local = "Clean"
-        for line in lines.split("\n") {
-            if line == "" { continue }
-            if line.starts_with("!! ") { r.local = "Ignored files present" }
-            else { r.local = "Local changes or untracked files"; break }
+    if std.sys.Fs.exists("$dir/locked") ?? true { r.held = "Locked worktree" }
+    if git_at(path, ["status", "-z", "--porcelain=v1", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none"]) is .Some(entries) {
+        r.local = .Clean
+        for entry in entries.split("\0") {
+            if entry == "" { continue }
+            if !entry.starts_with("!! ") { r.local = .Changed; break }
+            r.local = .Ignored
+            r.ignored.push(entry[3..(if entry.ends_with("/") { entry.len() - 1 } else { entry.len() })].clone())
         }
+    }
+    // A person can tell Git to overlook changes in a file. `git status` then says nothing about it.
+    if r.local == .Clean || r.local == .Ignored {
+        let .Some(files) = git_at(path, ["ls-files", "-v"]) else { r.local = .Unknown; return r }
+        for line in files.split("\n") { if line != "" && !line.starts_with("H ") { r.held = "Git does not check all of its files for changes"; break } }
     }
     let upstream = git_at(path, ["rev-parse", "--symbolic-full-name", "@{upstream}"]) ?? ""
     let ahead: Option<str> = if upstream.starts_with("refs/remotes/") { git_at(path, ["rev-list", "--count", "@{upstream}..HEAD"]) } else { .None }
-    if ahead is .Some(n) { r.remote = if n == "0" { "On upstream · cached" } else { "$n ahead of upstream · cached" } }
-    else if git_at(path, ["branch", "-r", "--contains", head.clone()]) is .Some(refs) {
-        r.remote = if refs == "" { "No cached remote contains HEAD" } else { "On a remote branch · cached" }
-    }
-    if online {
-        r.pr = "No GitHub origin"
-        if github_slug(git_at(path, ["remote", "get-url", "origin"]) ?? "") is .Some(slug) {
-            // A deleted remote branch does not disprove a merge. Check the PR independently.
-            let query = ".[] | [.head.sha, (if .merged_at then \"merged\" else .state end), .number] | @tsv"
-            if github_at(slug, head, "branches-where-head", ".[].name") is .Some(names) && names != "" {
-                r.remote = "At a GitHub branch tip · live"
-            }
-            r.pr = if github_at(slug, head, "pulls", query) is .Some(rows) { pr_status(rows, head) } else { "GitHub unavailable · check gh" }
-        }
-    }
-    if locked { r.verdict = "Keep · locked worktree" }
-    else if in_progress { r.verdict = "Keep · Git operation in progress" }
-    else if branch == "" { r.verdict = "Keep · detached HEAD" }
-    else if r.local != "Clean" { r.verdict = "Keep · inspect local files" }
-    else if r.pr.starts_with("Open") { r.verdict = "Keep · PR in progress" }
-    else if r.remote.contains("ahead") { r.verdict = "Keep · commits ahead" }
-    else if r.pr.starts_with("Merged") && (git_at(path, ["rev-parse", "HEAD"]) ?? "") == head { r.verdict = "Review for removal · merged" }
+    if ahead is .Some(n) { r.remote = if n == "0" { .Upstream } else { .Ahead }; r.ahead = n }
+    else if git_at(path, ["branch", "-r", "--contains", r.head.clone()]) is .Some(refs) { r.remote = if refs == "" { .Nowhere } else { .Branch } }
     r
+}
+
+/// Adds what GitHub knows about the commit, with `gh`.
+fn Review.ask_github(mut r: Review, path: str) needs { std.sys.Process } {
+    if r.head == "" { return }
+    r.pull = Pull { state: .Unavailable }
+    let .Some(slug) = github_slug(git_at(path, ["remote", "get-url", "origin"]) ?? "") else { return }
+    let query = ".[] | [.head.sha, (if .merged_at then \"merged\" else .state end), .number] | @tsv"
+    if github_at(slug, r.head, "pulls", query) is .Some(rows) { r.pull = pull_of(rows, r.head) }
+    // A deleted remote branch does not disprove a merge, so its tip only matters without one.
+    if r.pull.state != .Merged && !r.remote.has_head() && github_at(slug, r.head, "branches-where-head", ".[].name") is .Some(names) && names != "" { r.remote = .Tip }
+    if (git_at(path, ["rev-parse", "HEAD"]) ?? "") != r.head { r.held = "Its commit changed during the check" }
 }

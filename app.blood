@@ -15,6 +15,8 @@ priv const EBB: f32 = 0.95
 priv const REFRESH: f32 = 0.16
 
 pub enum Job { Scan, Check { node: u32, path: str, online: bool }, Trash { node: u32, path: str }, Reveal { path: str } }
+pub struct CheckedTree { review: Review, verdict: Verdict }
+
 pub enum Done { Checked { node: u32, review: Review }, Trashed { node: u32, problem: str } }
 
 @derive(Eq) pub enum Msg {
@@ -41,7 +43,7 @@ pub struct App {
     disk: Disk
     review: bool = false
     flow: Flow = Flow {}
-    bars: [Bar; 15] = [Bar {}; 15]
+    bars: [Bar; 16] = [Bar {}; 16]
     /// The disk is still being read.
     reading: bool = false
     stale: f32 = 0.0
@@ -54,7 +56,7 @@ pub struct App {
     matches_only: bool = false
     results: Vec<u32> = []
     oldest: bool = false
-    reviews: std.Map<u32, Review> = std.Map.new()
+    reviews: std.Map<u32, CheckedTree> = std.Map.new()
     checking: Option<u32> = .None
     page: u64 = 0
     cells: Vec<Cell> = []
@@ -167,7 +169,10 @@ pub fn App.take(mut a: App, move done: Done) {
         .Checked { node, review } => {
             a.busy = false
             a.checking = .None
-            a.reviews.insert(node, move review)
+            let ix = a.disk.owner.get(node) ?? NONE
+            if ix == NONE { return }
+            let verdict = judge_tree(a.disk, a.disk.items[ix.to_u64()], a.disk.path(node), review)
+            a.reviews.insert(node, CheckedTree { review: move review, verdict })
         }
         .Trashed { node, problem } => {
             if a.bulk.pending > 0 { a.folder_done(node, problem); return }
@@ -478,7 +483,7 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.busy = true
             a.reading = true
             a.flow = Flow { enabled: a.flow.enabled, open: a.flow.open, detail: a.flow.detail, turn: a.flow.turn }
-            a.bars = [Bar {}; 15]
+            a.bars = [Bar {}; 16]
             a.disk = Disk.new(a.disk.root, a.disk.now)
             a.focus = 0
             a.armed = false
