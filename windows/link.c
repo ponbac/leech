@@ -1,4 +1,15 @@
-// Names the system libraries that shell.blood and sqlite.blood call, so that every way of linking Leech finds them.
-#pragma comment(lib, "ole32")
+// Names the system libraries that Leech and its UI library call, so that every way of linking Leech finds them.
 #pragma comment(lib, "shell32")
 #pragma comment(lib, "winsqlite3")
+#pragma comment(lib, "d3d12")
+#pragma comment(lib, "dxgi")
+#pragma comment(lib, "dwrite")
+#pragma comment(lib, "dcomp")
+#pragma comment(lib, "dwmapi")
+#pragma comment(lib, "imm32")
+#pragma comment(lib, "ole32")
+#pragma comment(lib, "uuid")
+#pragma comment(lib, "oleaut32")
+#pragma comment(lib, "dxguid")
+#pragma comment(lib, "user32")
+#pragma comment(lib, "gdi32")

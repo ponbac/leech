@@ -4,7 +4,7 @@ Lock {
       name: "abi"
       url: "https://github.com/ponbac/leech.git"
       version: "0.1.0"
-      commit: "a7e3adaf0668498e771ae7147c86e3bf439da451"
+      commit: "f6e5c16c0f528dbbbb5c8151b615ea439d1059f4"
       hash: "blake3:312b4968254e3d5e8ca731e3d5bc7c20abc4da9557480c115cb0d52ce17968bb"
       path: "pkg/abi"
     }
@@ -12,8 +12,8 @@ Lock {
       name: "ui"
       url: "https://github.com/ponbac/leech.git"
       version: "0.1.0"
-      commit: "a7e3adaf0668498e771ae7147c86e3bf439da451"
-      hash: "blake3:8ab33d252989b9b617cdb2918ddcdbd0e726521c5ee7b8d80f61ab05b3e65e70"
+      commit: "f6e5c16c0f528dbbbb5c8151b615ea439d1059f4"
+      hash: "blake3:167ff6644e695c2ff7fa804ac0fa2cfcaa6abceb4901c95dccb3c1f43cafd636"
       path: "pkg/ui"
       deps: ["abi", "ui.authority", "ui.doc", "ui.handoff", "ui.render_plan", "ui.tokens"]
       allow_ffi: true
@@ -23,7 +23,7 @@ Lock {
       name: "ui.authority"
       url: "https://github.com/ponbac/leech.git"
       version: "0.1.0"
-      commit: "a7e3adaf0668498e771ae7147c86e3bf439da451"
+      commit: "f6e5c16c0f528dbbbb5c8151b615ea439d1059f4"
       hash: "blake3:becf2daec2b004e53ab3c192eceb6ccd186e99515ea31cfb2519bf11d78dea8c"
       path: "pkg/ui/authority"
     }
@@ -31,7 +31,7 @@ Lock {
       name: "ui.doc"
       url: "https://github.com/ponbac/leech.git"
       version: "0.1.0"
-      commit: "a7e3adaf0668498e771ae7147c86e3bf439da451"
+      commit: "f6e5c16c0f528dbbbb5c8151b615ea439d1059f4"
       hash: "blake3:0dbb4f3193e540d100b5ef969e1eb0adecd66db6d2004607a497e573d5a4e837"
       path: "pkg/ui/doc"
     }
@@ -39,7 +39,7 @@ Lock {
       name: "ui.handoff"
       url: "https://github.com/ponbac/leech.git"
       version: "0.1.0"
-      commit: "a7e3adaf0668498e771ae7147c86e3bf439da451"
+      commit: "f6e5c16c0f528dbbbb5c8151b615ea439d1059f4"
       hash: "blake3:587d1706c34fe18da6a54e8c5f68017e59aaa67fbb9d8fd216711550058095f8"
       path: "pkg/ui/handoff"
     }
@@ -47,7 +47,7 @@ Lock {
       name: "ui.render_plan"
       url: "https://github.com/ponbac/leech.git"
       version: "0.1.0"
-      commit: "a7e3adaf0668498e771ae7147c86e3bf439da451"
+      commit: "f6e5c16c0f528dbbbb5c8151b615ea439d1059f4"
       hash: "blake3:4b6e58bd06858e69097c89c2047d7648c92327e117e91db5b689b6c8e53baf9d"
       path: "pkg/ui/render_plan"
     }
@@ -55,7 +55,7 @@ Lock {
       name: "ui.tokens"
       url: "https://github.com/ponbac/leech.git"
       version: "0.1.0"
-      commit: "a7e3adaf0668498e771ae7147c86e3bf439da451"
+      commit: "f6e5c16c0f528dbbbb5c8151b615ea439d1059f4"
       hash: "blake3:723173bbf1b93c0a4665cfe7a8caa41bebd74c4e9836442203e5ff59861bde12"
       path: "pkg/ui/tokens"
     }

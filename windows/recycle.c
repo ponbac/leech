@@ -4,10 +4,6 @@
 #include <shobjidl.h>
 #include <stdint.h>
 
-#pragma comment(lib, "ole32")
-#pragma comment(lib, "shell32")
-#pragma comment(lib, "uuid")
-
 #define CANNOT_TAKE 1
 
 typedef struct {

@@ -1,0 +1,54 @@
+namespace leech
+
+/// A hidden window, or none on a machine that cannot draw. Windows can always draw in software.
+priv fn hidden_window() -> ui.Window needs { ui.WindowHost, Skin } {
+    let sh = open_window(900.0, 640.0, .Headless)
+    assert sh.is_open() || std.os.linux()
+    sh
+}
+
+/// The pixels of the window with the project folders.
+priv fn picture(mut sh: ui.Window, a: App) -> Vec<u8> needs { ui.WindowHost } {
+    let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
+    let kind = scene.step_host_with(a, mut sh, draw)
+    assert sh.present_offscreen(mut scene, kind, true) >= 0
+    let n = sh.pixel_size().byte_len()
+    let px = std.bytes.Bytes.zeroed(n)
+    let got = { let into: [u8] = px.slice_mut(0, n); sh.read_pixels(mut into) }
+    assert got == n
+    std.bytes.Bytes.into_vec(move px)
+}
+
+test "every shader compiles and draws, and a broken one says so" {
+    provide { ui.WindowHost, Skin } {
+        let sh = hidden_window()
+        if !sh.is_open() { return }
+        defer sh.close()
+        assert dress(sh) && dress_flow(sh)
+        let a = project_folders()
+        a.resize(900.0, 640.0)
+        let flat = picture(mut sh, a)
+        a.liquid = true
+        let liquid = picture(mut sh, a)
+        assert flat != liquid
+        a.flow.enabled = true
+        assert picture(mut sh, a) != liquid
+        a.act(.ThreeD(true))
+        for _ in 0..120 { let _ = a.advance(0.05) }
+        assert picture(mut sh, a) != liquid
+        assert !material(sh, FLOW, "broken_fs", "fragment broken", "broken") && !material(sh, FLOW, "missing_fs", FLOW_SHADER, WGSL_FLOW)
+    }
+}
+
+test "text is as wide on Windows as on Linux" {
+    if std.os.target_os() == 1 { return }
+    provide { ui.WindowHost, Skin } {
+        let sh = hidden_window()
+        if !sh.is_open() { return }
+        defer sh.close()
+        for (text, size, face, want) in [("node_modules · today", 12.0f32, ui.FACE_MEDIUM, 126.05f32), ("Review cleanup", 21.0f32, ui.FACE_SEMIBOLD, 159.21f32), ("Largest files", 12.0f32, ui.FACE_REGULAR, 69.17f32), ("49 MB", 41.0f32, SERIF, 112.48f32)] {
+            let got = sh.measure_text(text, size, face, "")
+            assert std.num.max(got - want, want - got) < 0.5
+        }
+    }
+}

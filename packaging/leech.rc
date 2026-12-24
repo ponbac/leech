@@ -1,0 +1,27 @@
+// The icon, the manifest and the version information of the Windows program, for llvm-rc.
+// Leech.ico is linux/leech.svg in all sizes: packaging/icon.py makes it.
+1 ICON "Leech.ico"
+1 24 "leech.manifest"
+1 VERSIONINFO
+FILEVERSION 0,1,2,0
+PRODUCTVERSION 0,1,2,0
+FILEOS 0x40004L
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Leech"
+            VALUE "FileVersion", "0.1.2"
+            VALUE "ProductName", "Leech"
+            VALUE "ProductVersion", "0.1.2"
+            VALUE "OriginalFilename", "Leech.exe"
+            VALUE "LegalCopyright", "MIT License"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

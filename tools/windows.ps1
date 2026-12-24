@@ -1,20 +1,51 @@
-# Run from the checkout with the Blood Windows IR in ir-win.
+# Builds dist/Leech.exe and dist/leech.com on Windows x64, and tests a scan, a frame and the window.
+# Needs PowerShell 7, Blood, LLVM (clang, lld-link and llvm-rc) and the libraries of Visual Studio or its Build Tools.
+# $Work gets the objects and the test folders. It is outside the checkout, because Blood reads everything in there.
+param([string]$Work = '../leech-windows')
 $ErrorActionPreference = 'Stop'
-$ir = (Resolve-Path ir-win).Path
-# Blood's bootstrap script only links the standard library. Add pkg/ui's Win32 libraries.
-$script = Get-Content "$ir/bootstrap.ps1" -Raw
-$libs = 'd3d12 dxgi dwrite dcomp dwmapi imm32 ole32 oleaut32 dxguid user32 gdi32'
-$extra = ($libs.Split(' ') | ForEach-Object { "'-l$_'" }) -join ' '
-$marker = 'blood0.res @sysLibs'
-if (!$script.Contains($marker)) { throw 'Unknown Blood link command' }
-$script.Replace($marker, "$marker $extra '-Wl,/subsystem:windows,/entry:mainCRTStartup'") |
-    Set-Content "$ir/link.ps1" -Encoding utf8NoBOM
-& "$ir/link.ps1"
+$ir = (New-Item -ItemType Directory -Force $Work).FullName
 $dist = (New-Item -ItemType Directory -Force dist).FullName
 $exe = Join-Path $dist Leech.exe
-Copy-Item "$ir/blood0.exe" $exe
-Copy-Item LICENSE, README.md, "$ir/THIRD-PARTY-NOTICES.md", "$ir/UNICODE-LICENSE.txt" $dist
-Copy-Item "$ir/LICENSE" "$dist/Blood-LICENSE.txt"
+$com = Join-Path $dist leech.com
+$blood = (Get-Command blood).Source
+& $blood build leech.main --release --emit-ir --target x86_64-pc-windows-msvc -o $ir
+if ($LASTEXITCODE) { throw 'blood build failed' }
+llvm-rc /FO "$ir/leech.res" packaging/leech.rc
+if ($LASTEXITCODE) { throw 'llvm-rc failed' }
+
+# Blood's own script links one console program that needs the Visual C++ runtime. This links the same objects twice, with
+# the runtime inside: Leech.exe opens no console, and a terminal prefers leech.com, waits for it and shows what it prints.
+$script = Get-Content "$ir/bootstrap.ps1" -Raw
+$link = '& $cc @linkFlags -o blood0.exe "@$rsp" blood0.res @sysLibs'
+if (!$script.Contains($link)) { throw 'Unknown Blood link command' }
+$script.Replace($link, @'
+$linkFlags += '-Wl,/NODEFAULTLIB:msvcrt', '-Wl,/NODEFAULTLIB:libucrt'
+        $linkFlags = $linkFlags -ne '-Wl,/NODEFAULTLIB:libcmt'
+        $sysLibs = @($sysLibs -replace '^-lmsvcrt$', '-llibcmt' -replace '^-lvcruntime$', '-llibvcruntime')
+        & $cc @linkFlags -o leech.com "@$rsp" leech.res @sysLibs '-Wl,/subsystem:console'
+        if ($LASTEXITCODE -eq 0) { & $cc @linkFlags -o Leech.exe "@$rsp" leech.res @sysLibs '-Wl,/subsystem:windows,/entry:mainCRTStartup' }
+'@.Trim()) | Set-Content "$ir/link.ps1"
+& "$ir/link.ps1"
+Copy-Item "$ir/Leech.exe", "$ir/leech.com", LICENSE, README.md, linux/fonts/OFL-*.txt $dist
+$bloodHome = Split-Path (Split-Path $blood)
+Copy-Item "$bloodHome/THIRD-PARTY-NOTICES.md", "$bloodHome/UNICODE-LICENSE.txt" $dist
+Copy-Item "$bloodHome/LICENSE" "$dist/Blood-LICENSE.txt"
+
+# What the program file has to carry, because a fresh Windows does not bring it.
+Add-Type -Namespace Leech -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern uint ExtractIconExW(string file, int index, System.IntPtr large, System.IntPtr small, uint count);'
+foreach ($program in $exe, $com) {
+    $bytes = [IO.File]::ReadAllBytes($program)
+    $text = [Text.Encoding]::Latin1.GetString($bytes)
+    # 2 is a program with windows, 3 is one for a terminal.
+    $kind = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 60) + 92)
+    if ($kind -ne ($program -eq $exe ? 2 : 3)) { throw "$program is of the wrong kind: $kind" }
+    if ($text -match 'VCRUNTIME\d|MSVCP\d') { throw "$program needs the Visual C++ runtime" }
+    foreach ($word in 'PerMonitorV2', 'longPathAware', 'activeCodePage', '8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a') { if (!$text.Contains($word)) { throw "$program has no $word in its manifest" } }
+    if ((Get-Item $program).VersionInfo.ProductName -ne 'Leech') { throw "$program has no version information" }
+}
+if ([Leech.Shell]::ExtractIconExW($exe, -1, 0, 0, 0) -ne 1) { throw 'Leech.exe has no icon' }
+if ("$(& $com --help)" -notmatch 'Usage: leech' -or $LASTEXITCODE) { throw 'leech.com does not print its help' }
+if ("$(& $com report $dist)" -notmatch 'Leech deletes nothing here' -or $LASTEXITCODE) { throw 'leech.com report does not work' }
 
 # Test a project path outside the protected AppData Temp. Include spaces, Unicode and a loop.
 $sample = Join-Path $ir "LibraryClients test é $([guid]::NewGuid())"

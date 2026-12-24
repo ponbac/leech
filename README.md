@@ -15,15 +15,24 @@ Pass a folder to limit the scan. Use `leech /` for **This Mac**. macOS can restr
 
 The [Homebrew formula](https://github.com/cyriltovena/homebrew-tap) installs a prebuilt command with an ad hoc signature. The binary has no Apple notarization.
 
-## Windows preview
+## Windows
 
-Use Windows 10 or 11 on a processor that supports x86-64-v3; AVX2 alone is not sufficient. Extract the Windows zip from [Releases](https://github.com/cyriltovena/leech/releases). Open **Leech.exe** to scan your user profile. The preview is unsigned. If Windows reports a missing VCRUNTIME140.dll, install the [Microsoft Visual C++ x64 runtime](https://aka.ms/vc14/vc_redist.x64.exe). You can also drag a folder onto the executable or use PowerShell.
+Leech needs Windows 10 or 11 and a processor that supports x86-64-v3 (Intel Haswell, AMD Zen or newer). [Build it](#build-for-windows), or take `leech-windows-x64` from the latest run of the [Windows workflow](https://github.com/ponbac/leech/actions/workflows/windows.yml). Keep the two programs together in a folder on your `PATH`:
+
+- **Leech.exe** is the window. Without a folder it shows your user profile. You can also drag a folder onto it.
+- **leech.com** is for a terminal, where `leech` starts it. It prints there, and it can open the window too.
 
 ```powershell
-.\Leech.exe "D:\Projects"
+leech report                       # the drive that you are on
+leech report ~\dev --min-size 1G
+leech C:\Users\me\dev
 ```
 
-The Windows preview includes the live flat map, search, filters, worktree inspection and **Show in File Explorer**. It skips reparse points and offline placeholders. The sizes are logical file lengths, so sparse files and hard links can inflate totals. Review files in Explorer. Leech does not delete files on Windows. The 3D view and in-app Trash actions below need macOS or Linux.
+The programs are not signed, so Windows can ask before it starts them.
+
+**Move to Recycle Bin** moves a folder to the bin of its drive. What the bin cannot take stays where it is, and Leech says why: Windows itself would delete such a folder for good. Sizes are the space that files take on the disk. Leech does not follow links, and it does not download files that are only in OneDrive. A cache that holds one of those stays.
+
+The commands that Leech prints are for PowerShell. What it prints is UTF-8. When you pipe that in Windows PowerShell 5, run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first.
 
 ## Linux
 
@@ -100,7 +109,7 @@ The state of the thread also decides about its worktrees, here, in `leech worktr
 - **open** or **snoozed**: never better than review.
 - **settled**, **archived** or **deleted**: safe when a local branch has the commit, because the branch stays when the worktree goes. No pull request is needed. All other conditions for a worktree still count, and one with an open pull request stays.
 
-Leech reads this from T3's database with `sqlite3` and never writes to it. The format is private to T3, so an update of T3 can break this part. Leech then says that it cannot read the threads, and calls no worktree safe.
+Leech reads this from T3's database and never writes to it. On macOS and Linux it needs `sqlite3` for that. The format is private to T3, so an update of T3 can break this part. Leech then says that it cannot read the threads, and calls no worktree safe.
 
 ## Other machines
 
@@ -110,14 +119,14 @@ The window can show the disks of machines that you reach with `ssh`, one or seve
 - A machine that is ready does not wait for the others. One that cannot be read says why, with **Try again**.
 - When Tailscale wants you to sign in first, Leech has a button that opens the page, and goes on after that.
 
-Leech keeps the list in `~/.config/leech/machines`, with `[x]` for the ticked ones. A window that you open for certain folders shows only those, and does not change the list:
+Leech keeps the list in `~/.config/leech/machines`, or in `%APPDATA%\leech\machines` on Windows, with `[x]` for the ticked ones. A window that you open for certain folders shows only those, and does not change the list:
 
 ```sh
 leech dev-1:/                      # the whole machine
 leech ~/dev me@dev-1:~/dev         # two at once
 ```
 
-The other machine needs a Leech from the same source, on its `PATH` or in `~/.local/bin`. On a server a build without a window is enough:
+The other machine must run Linux or macOS, because Leech cannot show the disk of another Windows computer. It needs a Leech from the same source, on its `PATH` or in `~/.local/bin`. On a server a build without a window is enough:
 
 ```sh
 tools/linux.sh build --headless -- --release
@@ -131,14 +140,14 @@ The Git checks and **Move to Trash** work for other machines too, with the same 
 
 ## Build for Windows
 
-Use Blood 0.0.22 on Linux or macOS to generate the Windows build files.
+Install [Blood](https://blood-lang.org) 0.0.22, PowerShell 7, LLVM 19 or newer and the C++ tools of Visual Studio or its Build Tools. Run this in PowerShell 7:
 
-```sh
+```powershell
 blood pkg fetch
-blood build leech.main --release --emit-ir --target x86_64-pc-windows-msvc -o ir-win
+./tools/windows.ps1
 ```
 
-Copy the Blood distribution license and notices into that directory as shown in the [Windows workflow](.github/workflows/windows.yml). Transfer the directory and checkout to Windows. Run `./tools/windows.ps1` in PowerShell 7 with Clang, LLD and the Visual Studio C++ tools. The script builds the app and tests a scan and a Direct3D frame.
+The script puts both programs in `dist`, with the runtime and the fonts inside, and tests them. The shaders for Direct3D are made from the Metal ones in `liquid.blood`.
 
 ## Build for macOS
 

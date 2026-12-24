@@ -298,7 +298,8 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<st
             // Merges for at most a third of a frame, so the map stays smooth while the disk pours in.
             while line.news.try_recv() is .Ok(n) { app.hear(move n); scene.invalidate(); if std.perf.now_ns() - now > 5_000_000 { break } }
             let size = scene.vp()
-            app.resize(size.w, size.h)
+            // While a border is dragged the library stretches the old drawing itself and says nothing about it.
+            if app.w != size.w || app.h != size.h { app.resize(size.w, size.h); scene.invalidate() }
             let dt = std.num.min((now - last).to_f64() / 1.0e9, 0.05).to_f32()
             last = now
             moving = app.advance(dt) || line.news.len() > 0 || !app.jobs.is_empty()
@@ -316,6 +317,7 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<st
 pub fn open_window(w: f32, h: f32, mode: ui.SurfaceMode) -> ui.Window needs { ui.WindowHost, Skin } {
     if std.os.linux() { Skin.fonts() }
     let sh = ui.Window.open(w, h, "Leech", ui.tokens.Theme.Dark, mode)
-    let _ = if std.os.linux() { sh.font(SERIF, "Leech Serif", 0) } else if std.os.target_os() == 2 { sh.font(SERIF, "C:/Windows/Fonts/georgia.ttf", 0) } else { sh.font(SERIF, SERIF_FILE, 2) }
+    if std.os.target_os() == 2 { if sh.is_open() { Skin.windows_fonts(sh.core.host_handle(), SERIF.to_u32()) }; return sh }
+    let _ = if std.os.linux() { sh.font(SERIF, "Leech Serif", 0) } else { sh.font(SERIF, SERIF_FILE, 2) }
     sh
 }
