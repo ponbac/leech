@@ -53,7 +53,7 @@ pub struct Source {
     /// Its first node, which stands for the folder itself, and the one after its last.
     node: u32 = 0
     end: u32 = NONE
-    /// The machine that it is on, or nothing for this one. Leech changes nothing on another machine.
+    /// The machine that it is on, or nothing for this one.
     host: str
     root: str
     /// The path to show for it, and whether it is all of the machine.
@@ -136,11 +136,8 @@ fn Disk.part_of(d: Disk, node: u32) -> Option<view Source> {
     .None
 }
 
-/// Whether Leech can only look at `node`, because it is not a file or a folder of this machine.
+/// Whether `node` is not a file or a folder of this machine.
 fn Disk.is_remote(d: Disk, node: u32) -> bool { if d.part_of(node) is .Some(p) { p.host != "" } else { true } }
-
-/// Whether nothing here is on this machine.
-fn Disk.all_remote(d: Disk) -> bool { for p in d.parts { if p.host == "" { return false } }; true }
 
 /// The folder that was read, for a disk that no other was joined to.
 fn Disk.root(d: Disk) -> str { d.parts[0].root.clone() }

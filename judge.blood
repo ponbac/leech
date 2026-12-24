@@ -116,7 +116,7 @@ fn judge_tree(d: Disk, it: Item, path: str, r: Review) -> Verdict {
     if why == "" && !r.remote.has_head() { return because(.Keep, r.remote_text()) }
     if d.blocked(it) is .Some(v) { return v }
     let own: Vec<str> = []
-    for name in r.ignored { if !d.comes_back(it.node, name) { own.push(name.clone()) } }
+    for name in r.ignored { if !d.comes_back(it.node, name) { own.push(short_line(name)) } }
     if !own.is_empty() {
         let more = if own.len() > 3 { " and ${own.len() - 3} more" } else { "" }
         own.truncate(3)

@@ -125,7 +125,9 @@ ssh dev-1 mkdir -p .local/bin
 scp leech dev-1:.local/bin/leech
 ```
 
-Leech runs `ssh` without asking for anything, so the connection must work without a password prompt. The scan runs over there and only sends names, sizes, dates and the titles, projects and ids of T3 threads. Another machine is for looking: **Move to Trash**, **Show in Folder** and the Git checks work on this one only. To clean up, run `leech report` on the other one.
+Leech runs `ssh` without asking for anything, so the connection must work without a password prompt. The scan runs over there and only sends names, sizes, dates and the titles, projects and ids of T3 threads.
+
+The Git checks and **Move to Trash** work for other machines too, with the same rules as here. The Leech over there does the work with the `git`, `gh` and Trash of that machine. A folder goes to the Trash of its own machine, and the button names it. The space is free when you empty that Trash there. When the connection ends while folders are on their way, Leech says so, and a new scan shows what was moved. Only **Show in Folder** is for this machine alone.
 
 ## Build for Windows
 

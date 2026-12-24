@@ -1,10 +1,10 @@
-/// The disk of another machine. `ssh` starts `leech agent` there, which scans and sends what it
-/// finds. The agent only reads, and it ends with the connection.
+/// The disk of another machine. `ssh` starts `leech agent` there. That scans and sends what it finds,
+/// or it does one task of this window. It ends with the connection.
 namespace leech
 
 /// Goes up when either side would misread the other.
-priv const PROTOCOL: u64 = 4
-/// Comes before a scan, so that text from a login script is not taken for one.
+priv const PROTOCOL: u64 = 5
+/// Comes before everything else, so that text from a login script is not taken for one.
 priv const HELLO: str = "leech scan "
 priv fn greeting() -> str { "$HELLO$PROTOCOL\n" }
 
@@ -18,9 +18,10 @@ fn remote_of(word: str) -> Option<(str, str)> {
 }
 
 /// `ssh` never asks for anything, because Leech has no terminal to ask in.
-priv fn agent_on(host: str, folder: str) -> std.sys.Command {
+priv fn agent_on(host: str, what: str) -> std.sys.Command {
     let cmd = std.sys.command("ssh")
-    let script = "PATH=\"$$HOME/.local/bin:$$PATH\"; exec leech agent scan ${std.os.shell_quote(folder)}"
+    // `ssh` on a Mac does not know where Homebrew puts `gh`.
+    let script = "PATH=\"$$HOME/.local/bin:$$PATH:/opt/homebrew/bin:/usr/local/bin\"; exec leech agent $what"
     for a in ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", host.clone(), "sh -c ${std.os.shell_quote(script)}"] { std.sys.arg(mut cmd, a) }
     cmd
 }
@@ -32,8 +33,9 @@ fn ssh_problem(stderr: str) -> str {
     if last == "" { "The connection ended" } else { last }
 }
 
-/// `leech agent scan FOLDER`, which `ssh` runs on the other machine.
+/// `leech agent scan FOLDER` or `leech agent work`, which `ssh` runs on the other machine.
 fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume } {
+    if args.len == 1 && args[0] == "work" { return work_for_window() }
     if args.len != 2 || args[0] != "scan" { std.sys.Stdio.eprintln("leech: `leech agent` is for a Leech on another machine"); return 2 }
     let m = match this_machine(args[1], home_folder()) { .Ok { value } => value, .Err { error } => { std.sys.Stdio.eprintln(error); return 1 } }
     let scan = Scan.new()
@@ -54,10 +56,27 @@ fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs
     if sent && send([0, 0, 0, 0]) { 0 } else { 1 }
 }
 
-priv fn send_frame(data: [u8]) -> bool needs { std.sys.Stdio } {
+/// Says hello, and then does the task that the window sends. Half a task is none.
+priv fn work_for_window() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if !send(std.bytes.of_str(greeting()).view_of()) { return 1 }
+    let .Some(task) = asked() else { std.sys.Stdio.eprintln("leech: the task did not arrive"); return 1 }
+    if task.run(t3_home(), |did| if did is .Some(d) { send_frame(std.bytes.of_str(std.json.encode(d)).view_of()) } else { true }) && send([0, 0, 0, 0]) { 0 } else { 1 }
+}
+
+priv fn asked() -> Option<Task> needs { std.sys.Stdio } {
+    let data = std.bytes.Bytes.new()
+    while data.len() < 4 || data.len() - 4 < std.bytes.load_u32_le(data.view_of(), 0).to_u64() {
+        if (try { std.sys.Stdio.read_in(mut data)? } catch { std.sys.IoError { .. } => 0 }) == 0 { return .None }
+    }
+    try { .Some(std.json.decode<Task>(std.text.from_utf8_lossy(data.view_range(4, data.len())))?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn send_frame(data: [u8]) -> bool needs { std.sys.Stdio } { send(frame_size(data.len).view_of()) && send(data) }
+
+priv fn frame_size(len: u64) -> std.bytes.Bytes {
     let size = std.bytes.Bytes.with_capacity(4)
-    size.push_u32_le(data.len.to_u32())
-    send(size.view_of()) && send(data)
+    size.push_u32_le(len.to_u32())
+    size
 }
 
 priv fn send(bytes: [u8]) -> bool needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(bytes)?; true } catch { std.sys.IoError { .. } => false } }
@@ -88,6 +107,9 @@ fn Batch.packed(b: Batch, mut counted: std.Set<(u64, u64)>) -> Vec<u8> {
 /// What has arrived so far. A `Disk` trusts its batches, so each one from another machine is
 /// checked here first.
 struct Arrived {
+    /// For a task whether it moves folders, and the ones without an answer. A scan has neither.
+    trash: Option<bool> = .None
+    left: Vec<u32> = []
     /// The time on this machine. What the other one says about it counts for nothing.
     now: u32 = 0
     greeted: bool = false
@@ -102,7 +124,7 @@ struct Arrived {
     bytes: u64 = 0
 }
 
-enum Step { More, Machine(Machine), Found(Batch), End, Bad, Other }
+enum Step { More, Machine(Machine), Found(Batch), Did(Did), End, Bad, Other }
 
 priv const SEEN_NAME: u8 = 1
 priv const SEEN_LIST: u8 = 2
@@ -110,11 +132,13 @@ priv const SEEN_LIST: u8 = 2
 /// way can be missing. More than this is not a scan, and would only use up memory.
 priv const AHEAD: u64 = 1 << 23
 priv const MOST_BYTES: u64 = 1 << 60
+/// No answer of a task is larger. Git names every ignored file in it.
+priv const MOST_SAID: u64 = 1 << 24
 
 /// Reads the next frame of `data` from `at` on, and moves `at` behind it. A frame is a length in four
 /// bytes, and then JSON for the machine and for its threads or, in every later one, a packed batch. A
 /// length of zero says that the scan is complete. A folder can hold any number of others, so no length
-/// is too large. Only data that arrived takes up memory.
+/// is too large. Only data that arrived takes up memory. For a task, each frame is JSON for one answer.
 fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
     if !a.greeted {
         let hello = greeting()
@@ -126,10 +150,13 @@ fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
     }
     if data.len - at < 4 { return .More }
     let size = std.bytes.load_u32_le(data, at).to_u64()
-    if size == 0 { return if a.open == 0 { .End } else { .Bad } }
+    let work = a.trash.is_some()
+    if size == 0 { return if work && a.left.is_empty() || !work && a.open == 0 { .End } else { .Bad } }
+    if work && size > MOST_SAID { return .Bad }
     if data.len - at - 4 < size { return .More }
     let from = at + 4
     at = from + size
+    if work { return if a.answer(std.text.from_utf8_lossy(data[from..at])) is .Some(d) { .Did(move d) } else { .Bad } }
     if !a.known {
         a.known = true
         let m = try { std.json.decode<Machine>(std.text.from_utf8_lossy(data[from..at]))? } catch { std.json.Bad { .. } => return .Bad }
@@ -149,6 +176,15 @@ fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
         return .Found(Batch { threads, ..Batch.new() })
     }
     if a.take(data[from..at]) is .Some(b) { .Found(move b) } else { .Bad }
+}
+
+/// The answer in a frame, or nothing when it is not for a folder that still waits for one.
+priv fn Arrived.answer(mut a: Arrived, text: str) -> Option<Did> {
+    let d = try { std.json.decode<Did>(text)? } catch { std.json.Bad { .. } => return .None }
+    let (at, trash) = match d { .Checked { node, .. } => (node, false), .Trashed { node, .. } => (node, true) }
+    if a.trash != Option.Some(trash) || !a.left.contains(at) { return .None }
+    a.left.retain(|n: u32| -> bool { n != at })
+    (move d).tidy()
 }
 
 /// The batch in a frame, or nothing when it does not fit the tree. A parent has a lower number
@@ -223,17 +259,26 @@ fn Line.close(move l: Line) {
     (move news).release()
 }
 
-/// A place that has to be read, and the turn of its reader.
-struct Reader { slot: u64, turn: u32, host: str, folder: str }
+/// A place that has to be read, or that has a task, and the turn of its reader.
+struct Reader { slot: u64, turn: u32, host: str, folder: str = "", task: Option<Task> = .None }
 
 priv fn Reader.wanted(r: Reader, l: Line) -> bool { l.marks[r.slot].has(r.turn) }
 priv fn Reader.tell(r: Reader, l: Line, move what: Heard) { let _ = l.news.send(News { slot: r.slot, turn: r.turn, what: move what }) }
 
-/// Reads the next place, here or on another machine, and returns when the window has all of it.
+/// Reads the next place or does its task, here or on another machine, and returns when the window has
+/// all of it.
 fn Line.read_next(l: Line) needs { std.tasks.Tasks, std.os.Libc, Folder, Volume, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process } {
     let r = try { l.todo.recv()? } catch { std.sync.ChannelClosed {} => return }
-    let problem = if r.host == "" { r.read(l) } else { r.follow(l) }
-    r.tell(l, .End(problem))
+    if !r.wanted(l) { return }
+    let asked = false
+    let problem = if r.host != "" { r.follow(l, mut asked) } else if r.task.is_some() { r.work(l) } else { r.read(l) }
+    r.tell(l, if r.task.is_some() { .Worked { problem, asked } } else { .End(problem) })
+}
+
+/// Does its task on this machine.
+priv fn Reader.work(r: Reader, l: Line) -> str needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs } {
+    if r.task is .Some(t) { let _ = t.run(l.t3, |did| { if did is .Some(d) { r.tell(l, .Did(d.clone())) }; r.wanted(l) }) }
+    ""
 }
 
 /// Says why the scan is not complete, or nothing.
@@ -251,15 +296,38 @@ priv fn Reader.read(r: Reader, l: Line) -> str needs { std.tasks.Tasks, std.os.L
     ""
 }
 
-/// Says why the scan is not complete, or nothing.
-priv fn Reader.follow(r: Reader, l: Line) -> str needs { std.sys.Clock, std.sys.Process } {
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
-    let ssh = try { std.sys.spawn_io(agent_on(r.host, r.folder), options)? } catch { std.sys.IoError { .. } => return "ssh did not start" }
+/// A task ends when the other machine says nothing for this long. A scan can take its time, and does
+/// not keep the window from anything.
+priv const PATIENCE: u64 = 180_000_000_000
+
+/// Says why the scan or the task is not complete, or nothing. `asked` is whether the other machine can
+/// know what it had to do.
+priv fn Reader.follow(r: Reader, l: Line, mut asked: bool) -> str needs { std.sys.Clock, std.sys.Process } {
     let arrived = Arrived { now: seconds_now() }
+    let request = std.bytes.Bytes.new()
+    if r.task is .Some(t) {
+        let text = std.bytes.of_str(std.json.encode(t))
+        request.push_bytes(frame_size(text.len()).view_of())
+        request.push_bytes(text.view_of())
+        arrived.trash = .Some(t.trash)
+        arrived.left = [k.node for k in t.asks]
+    }
+    let options = std.sys.SpawnOptions { stdin: if r.task.is_some() { .Pipe } else { .Null }, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let ssh = try { std.sys.spawn_io(agent_on(r.host, if r.task.is_some() { "work" } else { "scan ${std.os.shell_quote(r.folder)}" }), options)? } catch { std.sys.IoError { .. } => return "ssh did not start" }
     let data = std.bytes.Bytes.new()
     let said = std.bytes.Bytes.new()
     let link = ""
+    let heard = std.perf.now_ns()
     while r.wanted(l) {
+        if r.task.is_some() && std.perf.now_ns() - heard > PATIENCE { (move ssh).abort(); return "It said nothing for three minutes" }
+        // Nothing is asked before the other side is a Leech that understands it. This never waits, because
+        // the other side can stop reading.
+        if arrived.greeted && !request.is_empty() {
+            try {
+                let n = ssh.write_some(request.view_of())?
+                if n > 0 { asked = true; request = rest_of(request, n) }
+            } catch { std.sys.IoError { kind, .. } => if !(kind is .WouldBlock) { request = std.bytes.Bytes.new() } }
+        }
         let got: Option<u64> = try { .Some(ssh.read_stdout_within(mut data, 100_000_000)?) } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) } }
         if got == Option.Some(0) {
             // `ssh` says why on the other pipe. Two seconds are enough, because it can stay open.
@@ -277,24 +345,29 @@ priv fn Reader.follow(r: Reader, l: Line) -> str needs { std.sys.Clock, std.sys.
             continue
         }
         let at: u64 = 0
+        let met = arrived.greeted
         loop {
             match arrived.next(data.view_of(), mut at) {
                 .More => break
                 .Machine(m) => { r.tell(l, .Machine(move m)); continue() }
                 .Found(b) => { r.tell(l, .Batch(move b)); continue() }
+                .Did(d) => { heard = std.perf.now_ns(); r.tell(l, .Did(move d)); continue() }
                 .End => { (move ssh).abort(); return "" }
                 .Bad => { (move ssh).abort(); return "It sent something that is not from Leech" }
                 .Other => { (move ssh).abort(); return "It has another version of Leech. Build both from the same source" }
             }
         }
-        if at > 0 {
-            let rest = std.bytes.Bytes.with_capacity(data.len() - at)
-            rest.push_bytes(data.view_range(at, data.len()))
-            data = move rest
-        }
+        if arrived.greeted && !met { heard = std.perf.now_ns(); if link != "" { r.tell(l, .SignIn("")) } }
+        if at > 0 { data = rest_of(data, at) }
     }
     (move ssh).abort()
     ""
+}
+
+priv fn rest_of(data: std.bytes.Bytes, from: u64) -> std.bytes.Bytes {
+    let rest = std.bytes.Bytes.with_capacity(data.len() - from)
+    rest.push_bytes(data.view_range(from, data.len()))
+    rest
 }
 
 /// Reads what `ssh` says for the user, and keeps the end of it. None when it says nothing now, and zero

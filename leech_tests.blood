@@ -176,6 +176,15 @@ priv fn shown(move d: Disk) -> App {
     App { places: move p, disk: move d }
 }
 
+/// What the reader of the machine at `i` says about its task.
+priv fn App.tells(mut a: App, i: u64, move what: Heard) { a.hear(News { slot: a.places[i].slot, turn: a.turns[a.places[i].slot], what: move what }) }
+
+/// One answer for each folder of its task, and then the end.
+priv fn App.answers(mut a: App, i: u64, all: Vec<Did>) {
+    for d in all { a.tells(i, .Did(d.clone())) }
+    a.tells(i, .Worked { problem: "", asked: false })
+}
+
 priv fn with_item(kind: Kind) -> App {
     let d = Disk.new("/x", 0)
     d.merge(one(0, 1, 0))
@@ -201,7 +210,8 @@ test "a drained vessel runs out before the map closes the gap" {
     let a = with_item(.Node)
     a.resize(1000.0, 700.0)
     assert a.cells.len() == 1 && a.found() == 5_000_000
-    a.take(.Trashed { node: 1, problem: "" })
+    for _ in 0..2u64 { a.act(.Drain) }
+    a.answers(0, [.Trashed { node: 1, problem: "" }])
     assert a.found() == 0 && a.cells.len() == 1 && a.cells[0].goal == 0.0
     for _ in 0..80u64 { let _ = a.advance(1.0 / 60.0) }
     assert a.cells.is_empty()
@@ -341,7 +351,7 @@ test "worktrees and their caches are separate scopes, Git checks are read only" 
         assert !a.armed && a.jobs.is_empty()
         a.act(.CheckTree(false))
         assert a.jobs.len() == 1 && a.waits(a.disk.trees[0])
-        a.take(.Checked { node: a.disk.trees[0], turn: 0, review: review_tree(path) })
+        a.answers(0, [.Checked { node: a.disk.trees[0], review: review_tree(path) }])
         assert !a.waits(a.disk.trees[0])
         assert a.reviews.get_view(a.disk.trees[0]) is .Some(checked) && checked.verdict.text() == "Keep · Local changes or untracked files"
         a.act(.Show(.Cleanup))
@@ -567,7 +577,7 @@ test "the compact cleanup card requires two button clicks to queue a move" {
         scene.input_with(mut a, .Up { x: 680.0, y: 592.0 }, draw, react)
         if click == 0 { assert a.armed && a.jobs.is_empty() }
     }
-    assert a.jobs.len() == 1 && a.jobs[0] is .Trash { node: 1, .. }
+    assert a.jobs.len() == 1 && a.jobs[0] is .Do { task, .. } && task.trash && task.asks[0].node == 1
 }
 
 test "bulk cleanup preserves selection across pages, disarms on edits and drops hidden selections" {
@@ -620,15 +630,17 @@ test "compact checkboxes, review and confirmation queue each folder once and rep
         scene.input_with(mut a, .Down { x: point.0, y: point.1 }, draw, react)
         scene.input_with(mut a, .Up { x: point.0, y: point.1 }, draw, react)
     }
-    assert a.busy && a.bulk.pending == 2 && a.jobs.len() == 2
-    assert a.jobs[0] is .Trash { node: 6, .. } && a.jobs[1] is .Trash { node: 5, .. }
+    assert a.busy && a.moves.left() == 2 && a.jobs.len() == 1
+    assert a.jobs[0] is .Do { task, .. } && task.trash && task.asks.len() == 2 && task.asks[0].node == 6 && task.asks[1].node == 5
     a.act(.MoveBulk)
     a.act(.Rescan)
-    assert a.jobs.len() == 2
-    a.take(.Trashed { node: 6, problem: "" })
-    assert a.busy && a.bulk.pending == 1
-    a.take(.Trashed { node: 5, problem: "unavailable" })
-    assert !a.busy && a.note.contains("1 failed") && a.bulk.nodes.is_empty()
+    a.act(.Up)
+    assert a.jobs.len() == 1 && a.bulk.review
+    a.tells(0, .Did(.Trashed { node: 6, problem: "" }))
+    assert a.busy && a.moves.left() == 1
+    a.tells(0, .Did(.Trashed { node: 5, problem: "unavailable" }))
+    a.tells(0, .Worked { problem: "", asked: false })
+    assert !a.busy && a.note == "25 MB moved · 1 failed: unavailable" && a.bulk.nodes.is_empty()
     assert a.drained == 25_000_000 && a.disk.bytes(5) == 20_000_000 && a.results.len() == 4
 }
 
@@ -1226,7 +1238,7 @@ test "what is safe can come first, and a view stays with its tab" {
     assert a.listing() == [1, 2, 3, 5]
     a.act(.Pick(5))
     a.act(.CheckTree(false))
-    a.take(.Checked { node: 5, turn: 0, review: Review { branch: "b", kept_by: ["b"], thread_state: .Some(.Settled), local: .Clean, remote: .Nowhere, home: "/x/main/.git" } })
+    a.answers(0, [.Checked { node: 5, review: Review { branch: "b", kept_by: ["b"], thread_state: .Some(.Settled), local: .Clean, remote: .Nowhere, home: "/x/main/.git" } }])
     assert a.listing() == [5, 1, 2, 3]
     a.act(.Show(.Cleanup))
     assert a.order == .Size && !a.listed()
@@ -1311,10 +1323,11 @@ test "a worktree is in line for one check, and its result ends with a folder in 
     a.act(.Show(.Worktrees))
     for node in [3u32, 1, 3, 1] { a.act(.Pick(node)); a.act(.CheckTree(false)) }
     assert a.checking == [3] && a.unchecked.len() == 1
-    for node in [3u32, 1] { a.take(.Checked { node, turn: 0, review: Review { branch: "b", local: .Clean } }) }
+    for node in [3u32, 1] { a.answers(0, [.Checked { node, review: Review { branch: "b", local: .Clean } }]) }
     assert a.checking.is_empty() && a.checked == 2
     a.act(.Show(.Cleanup))
-    a.take(.Trashed { node: 6, problem: "" })
+    a.move_all([6])
+    a.answers(0, [.Trashed { node: 6, problem: "" }])
     a.act(.Show(.Worktrees))
     assert a.checked == 1 && !a.reviews.contains(1)
 }
@@ -1400,13 +1413,13 @@ test "all worktrees in the list are checked in turns" {
     a.act(.Show(.Threads))
     a.act(.CheckAll)
     // Not the folder without Git, and `free` belongs to no thread.
-    let .Check { asks, turn: 0 } = a.jobs[0].clone() else { assert false; return }
+    let .Do { task: Task { asks, trash: false }, host: "", .. } = a.jobs[0].clone() else { assert false; return }
     assert a.jobs.len() == 1 && asks.len() == 3 && asks[0].path == "/x/one" && !asks[0].online
     a.act(.Rescan)
     assert !a.reading
     a.jobs.clear()
     let done = Review { branch: "b", kept_by: ["b"], thread_state: .Some(.Settled), local: .Clean, remote: .Nowhere, home: "/x/main/.git" }
-    for k in asks { a.take(.Checked { node: k.node, turn: 0, review: Review { thread_state: .Some(if k.node == 2 { .Open } else { .Settled }), ..done.clone() } }) }
+    a.answers(0, [Did.Checked { node: k.node, review: Review { thread_state: .Some(if k.node == 2 { .Open } else { .Settled }), ..done.clone() } } for k in asks])
     assert a.checking.is_empty() && a.jobs.is_empty()
     assert a.trees == 3 && a.checked == 3
     assert a.safe.count == 2 && a.safe.bytes == 34_000_000 && a.safe_bytes(0) == 30_000_000 && a.safe_bytes(2) == 4_000_000
@@ -1414,19 +1427,24 @@ test "all worktrees in the list are checked in turns" {
     a.act(.Show(.Worktrees))
     assert a.trees == 4 && a.checked == 3
     // More than one job can take, stopped after the second.
-    for i in 0..40u32 { a.unchecked.push(Ask { node: 1, path: "/x/one", online: false }) }
-    a.check_next()
+    for i in 0..40u32 { a.unchecked.push(Ask { node: 1, path: "/x/one" }) }
+    a.next_tasks()
     assert a.checking.len() == TOGETHER && a.unchecked.len() == 40 - TOGETHER
     // The rows stay where they are until the last job is done.
     a.act(.Sort(.Safe))
     a.results.reverse()
     let rows = a.results.clone()
-    a.take(.Checked { node: 1, turn: 0, review: done.clone() })
+    a.tells(0, .Did(.Checked { node: 1, review: done.clone() }))
+    // Not before the machine says that it is done. Its last word would otherwise end the next job.
+    assert a.checking.is_empty() && a.jobs.len() == 1
+    a.act(.Rescan)
+    assert !a.reading
+    a.tells(0, .Worked { problem: "", asked: false })
     assert a.checking.len() == 40 - TOGETHER && a.unchecked.is_empty() && a.results == rows
-    a.unchecked.push(Ask { node: 1, path: "/x/one", online: false })
+    a.unchecked.push(Ask { node: 1, path: "/x/one" })
+    let old = a.turns[0]
     a.act(.StopChecks)
-    a.take(.Checked { node: 1, turn: 0, review: done.clone() })
-    assert a.checking.is_empty() && a.jobs.len() == 2
+    assert a.checking.is_empty() && a.jobs.len() == 2 && a.turns[0] != old
     a.act(.Rescan)
     assert a.reading && a.reviews.is_empty()
 }
@@ -1590,8 +1608,9 @@ priv fn stream(batches: Vec<Batch>, tail: [u8]) -> std.bytes.Bytes {
 }
 
 /// The steps that a stream leads to, one letter each, when it arrives `size` bytes at a time.
-priv fn steps(data: [u8], size: u64) -> str {
-    let a = Arrived {}
+priv fn steps(data: [u8], size: u64) -> str { Arrived {}.steps(data, size) }
+priv fn Arrived.steps(first: Arrived, data: [u8], size: u64) -> str {
+    let a = first.clone()
     let at: u64 = 0
     let have = std.num.min(size, data.len)
     let out = ""
@@ -1601,6 +1620,7 @@ priv fn steps(data: [u8], size: u64) -> str {
             .Found(b) => out.push(if b.threads.is_empty() { "f" } else { "t" })
             .End => { out.push("."); return out }
             .Machine(_) => out.push("m")
+            .Did(d) => out.push(if d is .Trashed { .. } { "d" } else { "c" })
             .Bad => { out.push("!"); return out }
             .Other => { out.push("?"); return out }
         }
@@ -1659,23 +1679,11 @@ test "a batch that does not fit the tree is refused" {
     assert a.take(sent(named(far, [("c", 2 * far)], 0)).view_of()) is .None
 }
 
-test "nothing on another machine can be moved or opened" {
+test "a folder on another machine opens in no app here" {
     let a = project_folders()
     a.disk.parts[0].host = "dev-1"
-    a.act(.ToggleFolder(2))
     a.act(.Pick(2))
-    a.act(.Drain)
-    a.act(.Drain)
     a.act(.Reveal)
-    assert !a.armed && a.jobs.is_empty() && a.bulk.nodes.is_empty()
-    a.disk.items.push(Item { node: 1, kind: .Tree })
-    a.disk.nodes[1].marks = LINKED
-    a.disk.sort()
-    a.act(.Show(.Worktrees))
-    a.act(.Pick(1))
-    assert a.item() is .Some(it) && it.kind == .Tree
-    a.act(.CheckTree(true))
-    a.act(.CheckAll)
     assert a.jobs.is_empty()
 }
 
@@ -1770,12 +1778,12 @@ test "several machines are one disk with a folder for each" {
     assert !a.reading && !a.scanning() && a.disk.parts.len() == 2
     assert a.disk.bytes(0) == 149_000_000 && a.disk.bytes(1) == 59_000_000 && a.disk.bytes(5) == 90_000_000
     assert a.disk.name(5) == "far" && a.disk.name(6) == "cache" && a.disk.path(6) == "/x/cache" && a.disk.below(6) == "/cache" && a.disk.below(5) == ""
-    assert a.disk.is_top(1) && a.disk.is_top(5) && !a.disk.is_top(2) && !a.disk.is_remote(4) && a.disk.is_remote(5) && !a.disk.all_remote()
-    // The largest first, whatever machine it is on. Only what is here can go to the Trash.
-    assert a.listing() == [6, 3] && !a.disk.can_trash(6) && a.disk.can_trash(3)
+    assert a.disk.is_top(1) && a.disk.is_top(5) && !a.disk.is_top(2) && !a.disk.is_remote(4) && a.disk.is_remote(5)
+    // The largest first, whatever machine it is on. The machine itself is no folder to move.
+    assert a.listing() == [6, 3] && a.disk.can_trash(6) && a.disk.can_trash(3) && !a.disk.can_trash(5)
     a.act(.Show(.Worktrees))
     assert a.listing() == [7, 2] && a.name_at(7) == "Far" && a.name_at(2) == "Here"
-    assert a.can_check(a.disk.items[a.results[1].to_u64()]) && !a.can_check(a.disk.items[a.results[0].to_u64()])
+    assert a.can_check(a.disk.items[a.results[1].to_u64()]) && a.can_check(a.disk.items[a.results[0].to_u64()])
     a.act(.Show(.Threads))
     assert a.results == [1, 0] && a.host_of_thread(1) == "far" && a.host_of_thread(0) == ""
     // One machine on the map is a folder like any other.
@@ -1955,38 +1963,221 @@ test "a machine that is ready while a folder goes to the Trash comes in after th
     a.act(.Drain)
     a.hears(1, [("cache", 50)], [])
     assert a.busy && a.disk.parts.len() == 1
-    a.take(.Trashed { node: 1, problem: "no room" })
+    a.answers(0, [.Trashed { node: 1, problem: "no room" }])
     assert a.disk.parts.len() == 2 && a.note == "no room"
+}
+
+/// The task that a job gives to a machine, as `host/turn: what it does`.
+priv fn App.job(a: App, i: u64) -> str {
+    let .Do { turn, host, task, .. } = a.jobs[i].clone() else { return "" }
+    "$host/$turn: ${if task.trash { "move" } else { "check" }} ${std.text.join([("${k.node} ${k.path}${if k.online { " online" } else { "" }}") for k in task.asks], ", ")}"
 }
 
 test "a folder in the Trash is gone from its machine too, and a check finds its worktree" {
     let a = two_machines()
     a.jobs.clear()
-    a.act(.Pick(3))
+    let far = a.turns[1]
+    a.act(.Pick(6))
     a.act(.Drain)
+    assert a.armed && a.jobs.is_empty()
+    let _ = a.seen()
     a.act(.Drain)
-    assert a.jobs.len() == 1 && a.jobs[0] is .Trash { node, path } && node == 3 && path == "/x/cache"
+    // The machine that has the folder moves it, and knows it under a number of its own.
+    assert a.jobs.len() == 1 && a.job(0) == "far/$far: move 1 /x/cache"
     // Nothing changes its number until the answer is here.
     a.act(.Tick(1))
     a.act(.Rescan)
     assert a.disk.parts.len() == 2 && a.jobs.len() == 1
-    a.take(.Trashed { node: 3, problem: "" })
-    assert a.disk.bytes(1) == 39_000_000 && a.found() == 50_000_000
+    a.answers(1, [.Trashed { node: 1, problem: "" }])
+    assert a.disk.bytes(5) == 40_000_000 && a.found() == 20_000_000 && a.note == "50 MB is in the Trash of far. Empty it to free the space."
+    a.act(.Tick(0))
+    assert a.disk.bytes(0) == 40_000_000
+    a.act(.Tick(0))
+    a.act(.Show(.Worktrees))
+    a.jobs.clear()
+    a.act(.CheckAll)
+    // Both machines work at the same time.
+    assert a.jobs.len() == 2 && a.job(0) == "/${a.turns[0]}: check 1 /x/old" && a.job(1) == "far/$far: check 2 /x/old" && a.checking.len() == 2
+    a.act(.Tick(0))
+    assert a.checking == [2] && a.reviews.is_empty()
+    a.act(.Tick(0))
+    let review = Review { branch: "b", local: .Clean }
+    a.answers(1, [.Checked { node: 2, review: review.clone() }])
+    assert a.checking.is_empty() && a.reviews.contains(7) && a.reviews.len() == 1
+    a.act(.Tick(0))
+    assert a.reviews.contains(2) && a.reviews.len() == 1
+    // A new scan has other numbers.
+    let old = a.turns[1]
+    a.act(.CheckAll)
+    a.answers(1, [.Checked { node: 2, review: review.clone() }])
+    a.act(.Rescan)
+    a.hears(1, [("own", 5), ("old", 30)], [])
+    a.hear(News { slot: 1, turn: old, what: .Did(.Checked { node: 2, review }) })
+    assert a.reviews.is_empty()
+}
+
+test "folders of several machines go to the Trash of each" {
+    let a = two_machines()
+    a.jobs.clear()
+    for node in [6u32, 3] { a.act(.ToggleFolder(node)) }
+    a.act(.ReviewBulk)
+    a.act(.MoveBulk)
+    assert a.jobs.len() == 2 && a.job(0) == "/${a.turns[0]}: move 2 /x/cache" && a.job(1) == "far/${a.turns[1]}: move 1 /x/cache"
+    // A sign-in can be what they wait for.
+    a.tells(1, .SignIn("https://login.tailscale.com/a/1"))
+    a.act(.ClearBulk)
+    a.act(.OpenLink(a.places[1].link.clone()))
+    let _ = a.seen()
+    assert a.jobs.len() == 3 && a.jobs[2] is .Open { .. } && a.bulk.nodes.len() == 2
+    a.answers(0, [.Trashed { node: 2, problem: "" }])
+    assert a.busy && a.disk.bytes(3) == 20_000_000
+    a.tells(1, .SignIn(""))
+    // An answer about a folder of the other machine, or about none, is about nothing.
+    a.tells(1, .Did(.Trashed { node: 2, problem: "" }))
+    assert a.busy && a.calls().is_empty()
+    a.answers(1, [.Trashed { node: 1, problem: "" }])
+    assert !a.busy && a.found() == 0 && a.disk.bytes(0) == 79_000_000 && a.note == "70 MB is in the Trash of 2 machines. Empty each to free the space."
+}
+
+test "a connection that ends leaves nothing waiting" {
+    let a = two_machines()
+    for node in [6u32, 3] { a.act(.ToggleFolder(node)) }
+    a.act(.ReviewBulk)
+    a.act(.MoveBulk)
+    a.answers(0, [.Trashed { node: 2, problem: "" }])
+    a.tells(1, .SignIn("https://login.tailscale.com/a/1"))
+    a.tells(1, .Worked { problem: "No route to host", asked: false })
+    assert !a.busy && a.moves.left() == 0 && a.note == "20 MB moved · 1 failed: far: No route to host" && a.calls().is_empty()
+    assert a.disk.bytes(6) == 50_000_000 && a.disk.bytes(3) == 0
+    // What can be in the Trash without an answer needs a new scan, whatever went wrong first.
+    for (asked, want) in [(true, "3 failed: no room. Rescan to see what was moved."), (false, "3 failed: no room")] {
+        a.move_all([6, 7, 2])
+        a.answers(0, [.Trashed { node: 1, problem: "no room" }])
+        a.tells(1, .Worked { problem: "Closed.", asked })
+        assert !a.busy && a.note == want
+    }
+    a.move_all([6])
+    a.tells(1, .Worked { problem: "Closed.", asked: true })
+    assert a.note == "far: Closed. Rescan to see what was moved."
+    // A check has a line above the map instead, and the other machine goes on.
     a.act(.Show(.Worktrees))
     a.act(.CheckAll)
-    let .Check { asks, turn } = a.jobs[1].clone() else { assert false; return }
-    // The job has the number that the worktree has on this machine alone.
-    assert asks.len() == 1 && asks[0].node == 1 && a.checking == [2]
+    a.unchecked.push(Ask { node: 7, path: "/x/old" })
+    a.tells(1, .Worked { problem: "No route to host", asked: false })
+    assert a.checking == [2] && a.unchecked.is_empty() && a.calls() == [1] && a.places[1].state == .Ready
+    let _ = a.advance(0.01)
+    let _ = a.seen()
+    a.act(.Dismiss(1))
+    assert a.calls().is_empty()
+    // The next check takes the line away too, and so does the tick.
+    for _ in 0..2u64 {
+        a.answers(0, [.Checked { node: 1, review: Review {} }])
+        a.places[1].problem = "gone"
+        a.act(.CheckAll)
+        assert a.calls().is_empty() && a.checking.len() == 2
+        a.tells(1, .Worked { problem: "gone", asked: false })
+    }
     a.act(.Tick(1))
-    assert a.checking == [1] && a.disk.bytes(0) == 39_000_000
+    assert a.calls().is_empty() && a.disk.parts.len() == 1
+}
+
+test "a move waits for the checks of its machine, and an old check answers for nothing" {
+    let a = two_machines()
+    a.act(.Show(.Worktrees))
+    a.act(.CheckAll)
+    a.jobs.clear()
+    a.move_all([3, 6])
+    assert a.busy && a.jobs.is_empty() && a.moves.left() == 2
+    a.answers(1, [.Checked { node: 2, review: Review {} }])
+    assert a.jobs.len() == 1 && a.job(0) == "far/${a.turns[1]}: move 1 /x/cache"
+    // Without the check here the other move can start, and what the check still says is of an old turn.
+    let old = a.turns[0]
+    a.act(.StopChecks)
+    assert a.jobs.len() == 2 && a.job(1) == "/${old + 1}: move 2 /x/cache" && a.checking.is_empty()
+    a.hear(News { slot: 0, turn: old, what: .Did(.Checked { node: 1, review: Review {} }) })
+    a.hear(News { slot: 0, turn: old, what: .Worked { problem: "", asked: false } })
+    assert a.busy && a.moves.left() == 2 && a.reviews.len() == 1
+    a.answers(1, [.Trashed { node: 1, problem: "" }])
+    a.answers(0, [.Trashed { node: 2, problem: "" }])
+    assert !a.busy && a.found() == 90_000_000 - 20_000_000
+    // Stop and an error count until the task is over, also when no answer is missing.
+    a.act(.CheckAll)
+    a.unchecked.push(Ask { node: 7, path: "/x/old" })
+    a.tells(1, .Did(.Checked { node: 2, review: Review {} }))
+    a.tells(1, .Worked { problem: "gone", asked: false })
+    assert a.checking == [2] && a.unchecked.is_empty() && a.calls() == [1]
+    a.act(.Dismiss(1))
+    a.unchecked.push(Ask { node: 7, path: "/x/old" })
+    a.next_tasks()
+    a.tells(1, .Did(.Checked { node: 2, review: Review {} }))
+    assert a.checking == [2] && a.places[1].works == .Checks
+    a.act(.StopChecks)
+    assert a.places[0].works == .Idle && a.places[1].works == .Idle
+    // The same for a machine that was away for a moment.
+    a.act(.CheckAll)
+    old = a.turns[1]
     a.act(.Tick(1))
-    a.take(.Checked { node: 1, turn, review: Review { branch: "b", local: .Clean } })
-    assert a.checking.is_empty() && a.reviews.contains(2)
     a.act(.Tick(1))
-    assert a.reviews.contains(1) && a.reviews.len() == 1
-    // A new scan has other numbers.
-    a.act(.Rescan)
-    a.hears(0, [("own", 5), ("old", 30)], [])
-    a.take(.Checked { node: 1, turn, review: Review { branch: "b", local: .Clean } })
-    assert a.reviews.is_empty()
+    a.jobs.clear()
+    a.act(.StopChecks)
+    a.act(.CheckAll)
+    a.hear(News { slot: 1, turn: old, what: .Worked { problem: "late", asked: false } })
+    assert a.checking.len() == 2 && a.jobs.len() == 2 && a.calls().is_empty()
+}
+
+priv fn gone(node: u32) -> Did { .Trashed { node, problem: "" } }
+
+/// What a machine says about a task: a greeting, a frame for each answer, and then `tail`.
+priv fn said(all: Vec<Did>, tail: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(greeting())
+    for d in all { out.push_bytes(framed(std.json.encode(d)).view_of()) }
+    out.push_bytes(tail)
+    out
+}
+
+test "another machine answers once for each folder that it was asked for" {
+    let end: [u8; 4] = [0, 0, 0, 0]
+    let a = Arrived { trash: .Some(true), left: [1, 7] }
+    let checked = Did.Checked { node: 7, review: Review {} }
+    let cases: Vec<(Vec<Did>, str)> = [([gone(7), gone(1)], "dd."), ([gone(1)], "d!"), ([gone(1), gone(1)], "d!"), ([gone(2)], "!"), ([gone(NONE)], "!"), ([gone(1), checked], "d!")]
+    for (all, want) in cases {
+        for size in [1u64, 9, 1000] { assert a.steps(said(all, end).view_of(), size) == want }
+    }
+    // The connection ends early.
+    assert a.steps(said([gone(1)], [9, 0]).view_of(), 1000) == "d+"
+    // An answer that would fill the memory.
+    assert a.steps(said([], [0, 0, 0, 2]).view_of(), 1000) == "!"
+    assert Arrived { greeted: true, ..a.clone() }.steps(framed("{}").view_of(), 1000) == "!"
+}
+
+test "what another machine says about a folder has one line and names no other files" {
+    let long = "x"
+    for _ in 0..12u64 { long = "$long$long" }
+    let bad = Review { branch: "a\nb", held: long.clone(), kept_by: ["c\td"], home: "/x\n/y", ignored: ["å b\n", long.clone()] }
+    let .Some(.Checked { review: r, .. }) = Did.Checked { node: 1, review: bad.clone() }.tidy() else { assert false; return }
+    assert r.branch == "a b" && r.held.len() < 310 && r.kept_by == ["c d"] && r.home == "" && r.ignored == bad.ignored
+    bad.ignored.push("$long.")
+    assert Did.Checked { node: 1, review: bad }.tidy().is_none()
+    let .Some(.Trashed { problem, .. }) = Did.Trashed { node: 1, problem: "gio: no\nroom" }.tidy() else { assert false; return }
+    assert problem == "gio: no room"
+}
+
+test "folders go to the Trash one after the other, as long as somebody hears it" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let t = Task { trash: true, asks: [Ask { node: 1, path: "" }, Ask { node: 2, path: "" }] }
+        let heard: Vec<u64> = []
+        for most in 0..4u64 {
+            let calls: u64 = 0
+            let all = t.run("", |did| { if did is .Some(_) { heard.push(most) }; calls += 1; calls <= most })
+            assert all == false
+        }
+        assert heard == [1, 2, 3, 3] && t.run("", |_| true)
+    }
+}
+
+test "only a full path that is certain goes to the Trash" {
+    provide { std.sys.Host } {
+        for path in ["", "/", "x", "./x", "-x", "/x/\u{fffd}"] { assert trash_path(path) == "Cannot safely move this path to Trash" }
+    }
 }
