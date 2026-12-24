@@ -93,6 +93,12 @@ fn App.refresh_flow(mut a: App) {
 }
 
 fn App.step_flow(mut a: App, dt: f32) -> bool {
+    if a.listed() {
+        // Nobody sees a fold behind a list, so it ends at once.
+        if a.flow.replay { a.flow.replay = false; a.flow.open = true }
+        if !a.flow.open { a.flow.spread = 0.0; a.flow.layers.clear(); a.flow.files.clear() }
+        return false
+    }
     if !a.flow.open && a.flow.spread <= 0.0 && !a.flow.replay { return false }
     if !a.flow.paused { a.flow.clock += dt }
     let delta = dt / 0.82

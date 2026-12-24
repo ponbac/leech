@@ -1261,6 +1261,22 @@ test "what is safe can come first, and a view stays with its tab" {
     a.act(.AsList)
     a.act(.ThreeD(false))
     assert !a.listed() && a.flow.spread == 0.0 && a.flow.layers.is_empty()
+    // A fold that the list covers halfway is over when the map is back.
+    a.act(.ThreeD(true))
+    for _ in 0u64..60 { let _ = a.advance(0.05) }
+    a.act(.ThreeD(false))
+    let _ = a.advance(0.05)
+    a.act(.Show(.Cleanup))
+    let _ = a.advance(0.05)
+    a.act(.Show(.Threads))
+    assert !a.deep() && a.flow.spread == 0.0 && a.flow.layers.is_empty()
+    a.act(.ThreeD(true))
+    for _ in 0u64..60 { let _ = a.advance(0.05) }
+    a.act(.Replay)
+    let _ = a.advance(0.05)
+    a.act(.Show(.Cleanup))
+    let _ = a.advance(0.05)
+    assert a.flow.open && !a.flow.replay
     a.act(.Show(.Worktrees))
     a.act(.Pick(5))
     a.act(.Locate)

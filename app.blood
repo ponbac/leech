@@ -724,7 +724,7 @@ fn App.advance_bars(mut a: App, dt: f32) -> bool {
 
 /// Moves everything on by `dt` seconds. False when nothing moves any more.
 pub fn App.advance(mut a: App, dt: f32) -> bool {
-    let moving = !a.listed() && a.step_flow(dt) || a.reading
+    let moving = a.step_flow(dt) || a.reading
     if a.advance_bars(dt) { moving = true }
     if a.reading {
         if a.stale > 0.0 {
