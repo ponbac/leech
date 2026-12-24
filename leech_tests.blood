@@ -662,7 +662,7 @@ test "the compact window keeps search and both map buttons accessible" {
 
 test "category fill follows relative size even when rows change order" {
     let a = shown(Disk.new("/x", 0))
-    a.flow.enabled = true
+    a.liquid = true
     let node = Kind.Node.ix()
     let rust = Kind.Rust.ix()
     a.disk.sums[node] = Sum { count: 1, bytes: 400 }

@@ -1,4 +1,4 @@
-name: Windows preview
+name: Windows
 on:
   workflow_dispatch:
   push:
@@ -37,6 +37,7 @@ jobs:
       - name: Get the packages
         run: |
           blood pkg fetch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git diff --exit-code -- package.lock
       - name: Check
         run: blood check

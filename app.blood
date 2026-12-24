@@ -707,7 +707,7 @@ fn App.can_check(a: App, it: Item) -> bool { it.kind == .Tree && a.disk.is_linke
 
 /// Use the same denominator for all rows, even during a partial scan.
 fn App.advance_bars(mut a: App, dt: f32) -> bool {
-    if !a.flow.enabled || a.filters.shelf == .Worktrees && !a.reading { return false }
+    if !a.liquid || a.filters.shelf == .Worktrees && !a.reading { return false }
     let most: u64 = 1
     for sum in a.disk.sums { most = std.num.max(most, sum.bytes) }
     let moving = false

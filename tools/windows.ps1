@@ -34,7 +34,11 @@ Copy-Item "$bloodHome/LICENSE" "$dist/Blood-LICENSE.txt"
 # What the program file has to carry, because a fresh Windows does not bring it.
 Add-Type -Namespace Leech -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern uint ExtractIconExW(string file, int index, System.IntPtr large, System.IntPtr small, uint count);'
 foreach ($program in $exe, $com) {
-    $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($program))
+    $bytes = [IO.File]::ReadAllBytes($program)
+    $text = [Text.Encoding]::Latin1.GetString($bytes)
+    # 2 is a program with windows, 3 is one for a terminal.
+    $kind = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 60) + 92)
+    if ($kind -ne ($program -eq $exe ? 2 : 3)) { throw "$program is of the wrong kind: $kind" }
     if ($text -match 'VCRUNTIME\d|MSVCP\d') { throw "$program needs the Visual C++ runtime" }
     foreach ($word in 'PerMonitorV2', 'longPathAware', 'activeCodePage', '8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a') { if (!$text.Contains($word)) { throw "$program has no $word in its manifest" } }
     if ((Get-Item $program).VersionInfo.ProductName -ne 'Leech') { throw "$program has no version information" }
