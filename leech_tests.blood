@@ -778,6 +778,7 @@ test "only build output that nothing speaks against is safe" {
         (verdict("node_modules", PACKAGE, GIT, .Ignored), .Keep)
         (verdict("node_modules", PACKAGE, MOUNT, .Ignored), .Keep)
         (verdict("node_modules", PACKAGE, DENIED, .Ignored), .Review)
+        (verdict(".tox", 0, VENV, .Ignored), .Review)
     ]
     for (v, level) in cases { assert v.level == level && v.command is .None }
 }

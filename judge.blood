@@ -57,7 +57,7 @@ priv fn Disk.built_here(d: Disk, it: Item) -> bool { it.kind.in_project() && d.n
 
 /// What a person can have put into build output of this kind.
 priv fn own_files(kind: Kind, name: str, marks: u16) -> Option<str> {
-    if kind == .Python && (marks & VENV) != 0 { return .Some("A virtual environment can hold packages that no file lists") }
+    if (marks & VENV) != 0 { return .Some("A virtual environment can hold packages that no file lists") }
     if kind == .Cpp { return .Some("CMakeCache.txt can hold options that were set by hand") }
     if kind == .Terraform { return .Some("Can hold the only copy of a local state") }
     if kind == .Dotnet && name == "bin" { return .Some("The app runs here, so it can hold its data and settings") }

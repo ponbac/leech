@@ -169,7 +169,7 @@ pub fn Disk.finish(mut d: Disk) {
         let i = n - k
         let above = d.nodes[i].parent.to_u64()
         let held = d.nodes[i].marks
-        d.nodes[above].marks = d.nodes[above].marks | (held & (DENIED | MOUNT | NESTED_GIT)) | (if (held & GIT) != 0 { NESTED_GIT } else { 0 })
+        d.nodes[above].marks = d.nodes[above].marks | (held & (DENIED | MOUNT | NESTED_GIT | VENV)) | (if (held & GIT) != 0 { NESTED_GIT } else { 0 })
         if d.nodes[i].role == BLOAT || d.nodes[i].role == UNSEEN { continue }
         d.nodes[above].newest = std.num.max(d.nodes[above].newest, d.nodes[i].newest)
     }
