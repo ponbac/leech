@@ -118,7 +118,14 @@ priv struct Work { id: u32, path: std.bytes.Bytes }
 /// Inode numbers repeat on another filesystem, so `dev` is part of the name.
 @derive(Copy) priv struct Link { dev: u64 = 0, shared: u64, id: u32, bytes: u64 }
 
-pub struct Batch { listed: Vec<Listed>, kids: Vec<Kid>, links: Vec<Link>, names: std.bytes.Bytes }
+pub struct Batch {
+    listed: Vec<Listed>
+    kids: Vec<Kid>
+    links: Vec<Link>
+    names: std.bytes.Bytes
+    /// Why the scan ends here before it is complete, or nothing.
+    lost: str = ""
+}
 
 fn Batch.new() -> Batch { Batch { listed: [], kids: [], links: [], names: std.bytes.Bytes.new() } }
 
@@ -163,12 +170,12 @@ pub fn Scan.run(s: Scan, root: str) needs { std.tasks.Tasks, std.os.Libc, Folder
 }
 
 /// Reads everything below the root of `d`.
-fn Disk.read(mut d: Disk) needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder } {
+fn Disk.read(mut d: Disk) needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Process, Folder } {
     let scan = Scan.new()
     defer (move scan).close()
-    let root = d.root.clone()
+    let (host, root) = (d.host.clone(), d.root.clone())
     scope {
-        let reader = fork { scan.run(root) }
+        let reader = fork { scan.read_from(host, root) }
         while scan.merge_into(mut d, 1_000_000_000) { let _ = try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => break } }
         reader.join_ok()
     }

@@ -25,7 +25,7 @@ pub enum Done { Checked { node: u32, review: Review }, Trashed { node: u32, prob
     Hover { x: f32, y: f32 }, Leave, Press { x: f32, y: f32 }, Go(u32), Up, Age(u64), Pick(u32), Drain, Reveal, Rescan }
 
 /// The size of the whole volume and what is free on it, in bytes. Zero when unknown.
-@derive(Copy) pub struct Space { total: u64 = 0, free: u64 = 0 }
+@derive(Copy, std.Json) pub struct Space { total: u64 = 0, free: u64 = 0 }
 
 /// Indexed by Kind so that a row keeps its liquid when the size order changes.
 @derive(Copy) struct Bar {
@@ -346,7 +346,7 @@ pub fn App.act(mut a: App, msg: Msg) {
         }
         .CheckTree(online) => {
             let .Some(it) = a.item() else { return }
-            if it.kind != .Tree || a.busy || a.reading { return }
+            if it.kind != .Tree || a.busy || a.reading || a.disk.is_remote() { return }
             a.checking = .Some(it.node)
             a.busy = true
             a.jobs.push(.Check { node: it.node, path: a.disk.path(it.node), online })
@@ -475,6 +475,7 @@ pub fn App.act(mut a: App, msg: Msg) {
         }
         .Reveal => {
             let .Some(node) = a.picked else { return }
+            if a.disk.is_remote() { return }
             a.armed = false
             a.jobs.push(.Reveal { path: a.disk.path(node) })
         }
@@ -484,7 +485,7 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.reading = true
             a.flow = Flow { enabled: a.flow.enabled, open: a.flow.open, detail: a.flow.detail, turn: a.flow.turn }
             a.bars = [Bar {}; 16]
-            a.disk = Disk.new(a.disk.root, a.disk.now)
+            a.disk = a.disk.unread()
             a.focus = 0
             a.armed = false
             a.note = ""

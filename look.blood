@@ -127,7 +127,18 @@ priv fn crumbs(a: App, mut v: ui.View<Msg>, w: f32) {
 }
 
 /// The name of the root when Leech reads the whole machine.
-priv fn this_machine() -> str { if std.os.target_os() == 1 { "This Mac" } else { "This computer" } }
+priv fn machine(a: App) -> str {
+    if a.disk.is_remote() { a.disk.host.clone() } else if std.os.target_os() == 1 { "This Mac" } else { "This computer" }
+}
+
+/// The root folder as the breadcrumbs name it, with the machine that it is on.
+priv fn root_name(a: App) -> str {
+    if a.whole && std.os.target_os() != 2 { return machine(a) }
+    a.on_host(if a.place == "~" { "~" } else { a.disk.name(0) })
+}
+
+/// A path as `ssh` names it, when it is on another machine.
+priv fn App.on_host(a: App, path: str) -> str { if a.disk.is_remote() { "${a.disk.host}:$path" } else { path.clone() } }
 
 priv fn path_links(a: App, mut v: ui.View<Msg>, w: f32) {
     let end = a.focus
@@ -144,7 +155,7 @@ priv fn path_links(a: App, mut v: ui.View<Msg>, w: f32) {
     let visible = std.num.min(chain.len(), std.num.max(2u64, (w / 122.0).to_u64()))
     let each = (w - 12.0) / visible.to_f32() - 26.0
     let face = ui.Font.sized(size, ui.FACE_SEMIBOLD)
-    let root = if a.whole && std.os.target_os() != 2 { this_machine() } else if a.place == "~" { "~" } else { a.disk.name(0) }
+    let root = root_name(a)
     v.button_styled("root", if a.whole { root } else { fit(mut v, root, each, face, .Middle) }, link, .Go(0))
     let first = chain.len() - visible + 1
     for i in first..chain.len() {
@@ -281,7 +292,7 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
         let left = "Red is what your tools can build or download again."
         if a.disk.denied > 0 && !a.reading {
             let count = count_text(a.disk.denied)
-            left = if std.os.target_os() == 2 { "Windows could not read all entries in $count folders." } else if std.os.linux() { "Could not read all entries in $count folders." } else { "macOS kept $count folders private. Full Disk Access shows them." }
+            left = if std.os.target_os() == 2 { "Windows could not read all entries in $count folders." } else if a.disk.linux || a.disk.is_remote() { "Could not read all entries in $count folders." } else { "macOS kept $count folders private. Full Disk Access shows them." }
         }
         let right = if a.reading { "" } else { "${count_text(a.disk.files)} files in ${fixed(a.took.to_f64(), 1)} s" }
         // Describe the same target that a click opens.
@@ -308,7 +319,7 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
 
 priv fn path_text(a: App, node: u32) -> str {
     let below = a.disk.below(node)
-    if a.place == "/" { below } else { "${a.place}$below" }
+    a.on_host(if a.place == "/" { below } else { "${a.place}$below" })
 }
 
 priv fn panel(a: App, mut v: ui.View<Msg>) {
@@ -368,6 +379,10 @@ priv fn tree_panel(a: App, mut v: ui.View<Msg>, w: f32) {
             return
         }
         if it.kind != .Tree { return }
+        if a.disk.is_remote() {
+            for (key, text) in [("there", "Run `leech worktrees` to check it, on"), ("host", a.disk.host.clone())] { v.text(key, fit(mut v, text, w, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), line) }
+            return
+        }
         if a.checking == Option.Some(it.node) { v.text("checking", "Checking worktree…", line); return }
         if a.reviews.get_view(it.node) is .Some(checked) {
             let r: view Review = checked.review
@@ -420,6 +435,7 @@ priv fn tube(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
         if red > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(keep, 0.0, red, 12.0), fill: ink(0xf0223c, 1.0) }) }
     }
     v.spacer("t0", .Fill, .Fixed(7.0))
+    if d.lost != "" { v.text("space", fit(mut v, "Not complete · ${d.lost}", w, ui.Font.sized(12.5, ui.FACE_REGULAR), .Middle), font(mut v, 12.5, ui.FACE_MEDIUM, 0.95)); return }
     let text = if a.whole && a.space.total > 0 { "${size_text(a.space.free)} free of ${size_text(a.space.total)}" } else { "${size_text(d.bytes(0))} in ${d.name(0)}" }
     v.text("space", fit(mut v, text, w, ui.Font.sized(12.5, ui.FACE_REGULAR), .Middle), font(mut v, 12.5, ui.FACE_REGULAR, 0.62))
 }
@@ -554,7 +570,7 @@ priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
         if !a.filters.trees && a.note == "" {
             v.row("selection", ui.Box { w: .Fixed(w), h: .Fixed(28.0), align: .Center, gap: 6.0 }) { mut v =>
                 if a.bulk.nodes.is_empty() {
-                    v.text("help", if std.os.target_os() == 2 { "Select a folder to review in File Explorer" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
+                    v.text("help", if std.os.target_os() == 2 { "Select a folder to review in File Explorer" } else if d.is_remote() { "Read only · select a folder to inspect it" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
                 } else {
                     v.text("total", "${a.bulk.nodes.len()} selected · ${size_text(a.bulk_size())}", font(mut v, 12.0, ui.FACE_SEMIBOLD, 1.0))
                     v.space()
@@ -630,6 +646,7 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
         } else { v.text("back", "Leech cannot tell if you need it", font(mut v, 12.5, ui.FACE_REGULAR, 0.72)) }
         v.spacer("gap", .Fill, .Fixed(if a.h < 695.0 { 6.0 } else { 12.0 }))
         if a.note != "" { v.text("note", a.note, font(mut v, 12.0, ui.FACE_MEDIUM, 0.9)); v.spacer("ng", .Fill, .Fixed(8.0)) }
+        if d.is_remote() { v.text("there", fit(mut v, "Run `leech report` on ${d.host} to clean up.", w - 36.0, ui.Font.sized(12.5, ui.FACE_MEDIUM), .Middle), font(mut v, 12.5, ui.FACE_MEDIUM, 0.9)); return }
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
             let can_trash = d.can_trash(node)
             if can_trash {
@@ -753,7 +770,7 @@ priv fn cutaway(a: App, mut v: ui.View<Msg>, full: ui.Rect) {
         let m = a.plane(i)
         let layer: view Layer = a.flow.layers[i]
         let y = m.at.y + m.at.h * 0.5 - 30.0
-        let name = if layer.root == 0 && a.whole { this_machine() } else { a.disk.name(layer.root) }
+        let name = if layer.root == 0 && a.whole { machine(a) } else { a.disk.name(layer.root) }
         flow_text(mut v, "LEVEL 0${i + 1}", 4.0, y, name_width, 10.5, 0xff7782)
         flow_text(mut v, name, 4.0, y + 18.0, name_width, 14.0, BONE)
         flow_text(mut v, size_text(if a.matches_only { a.disk.bloat(layer.root) } else { a.disk.bytes(layer.root) }), 4.0, y + 39.0, name_width, 12.0, 0xcaa7ac)

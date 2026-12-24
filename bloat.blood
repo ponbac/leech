@@ -130,7 +130,7 @@ pub fn classify(name: str, parent: str, grand: str, own: u16, beside: u16, proje
 /// Whether `path` is in a part of Linux that belongs to the package manager. A `node_modules` or a
 /// cache there is part of an installed program or of a container.
 fn linux_system(path: str) -> bool {
-    if !std.os.linux() || within(path, "/var/home") { return false }
+    if within(path, "/var/home") { return false }
     for top in ["/usr", "/opt", "/etc", "/var", "/lib", "/lib32", "/lib64", "/bin", "/sbin", "/boot", "/nix", "/snap", "/run"] { if within(path, top) { return true } }
     false
 }

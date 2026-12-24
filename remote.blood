@@ -1,0 +1,231 @@
+/// The disk of another machine. `ssh` starts `leech agent` there, which scans and sends what it
+/// finds. The agent only reads, and it ends with the connection.
+namespace leech
+
+/// Goes up when either side would misread the other.
+priv const PROTOCOL: u64 = 1
+/// Comes before a scan, so that text from a login script is not taken for one.
+priv fn greeting() -> str { "leech scan $PROTOCOL\n" }
+/// A frame is the length of a packed batch in four bytes, and the batch. A length of zero says that
+/// the scan is complete.
+priv const MAX_FRAME: u64 = 256 << 20
+
+/// The host and the folder in `[user@]host:[folder]`, or nothing for a path on this machine. One
+/// letter before the colon is a Windows drive.
+fn remote_of(word: str) -> Option<(str, str)> {
+    let at = try { std.text.find(word, ":")? } catch { NotFound {} => return .None }
+    let host = word[0..at].clone()
+    if at < 2 || host.contains("/") || host.starts_with("-") { return .None }
+    .Some((host, if at + 1 == word.len() { "/" } else { word[at + 1..word.len()].clone() }))
+}
+
+/// `ssh` never asks for anything, because Leech has no terminal to ask in once its window is open.
+priv fn agent_on(host: str, task: str, path: str) -> std.sys.Command {
+    let cmd = std.sys.command("ssh")
+    let script = "PATH=\"$$HOME/.local/bin:$$PATH\"; exec leech agent $task ${std.os.shell_quote(path)}"
+    for a in ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", host.clone(), "sh -c ${std.os.shell_quote(script)}"] { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
+/// Asks before the window opens, so that a wrong name or a missing Leech ends in the terminal.
+fn ask_machine(host: str, path: str) -> Result<Machine, str> needs { std.sys.Process } {
+    let cmd = agent_on(host, "machine", path)
+    std.sys.timeout(mut cmd, 30_000_000_000)
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return .Err { error: "ssh to $host did not start or did not answer" } }
+    if out.status is .Code { code: 127 } { return .Err { error: "Leech is not on $host. Put a headless build in ~/.local/bin there" } }
+    if !(out.status is .Code { code: 0 }) { return .Err { error: ssh_problem(host, out.stderr) } }
+    let m = try { std.json.decode<Machine>(out.stdout)? } catch { std.json.Bad { .. } => return .Err { error: "Cannot read what $host sent. Its Leech may be another version, or a login script prints text" } }
+    if m.protocol != PROTOCOL { return .Err { error: "$host has another version of Leech. Build both from the same source" } }
+    .Ok { value: move m }
+}
+
+priv fn ssh_problem(host: str, stderr: str) -> str {
+    let lines = stderr.trim().split("\n")
+    let last = lines[lines.len() - 1].trim()
+    if last == "" { "The connection to $host ended" } else { "$host: $last" }
+}
+
+/// `leech agent machine|scan PATH`, which `ssh` runs on the other machine.
+fn run_agent(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder, Volume } {
+    if args.len == 2 && args[0] == "scan" { return send_scan(args[1]) }
+    if args.len != 2 || args[0] != "machine" { std.sys.Stdio.eprintln("leech: `leech agent` is for a Leech on another machine"); return 2 }
+    let (home, typed) = (home_folder(), args[1].clone())
+    match this_machine(if typed == "~" || typed.starts_with("~/") { "$home${typed[1..typed.len()]}" } else { typed }, home) {
+        .Ok { value } => print(std.json.encode(value))
+        .Err { error } => { std.sys.Stdio.eprintln(error); 1 }
+    }
+}
+
+priv fn send_scan(root: str) -> u8 needs { std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder } {
+    let scan = Scan.new()
+    defer (move scan).close()
+    let counted = std.Set.new<(u64, u64)>()
+    let sent = send(std.bytes.of_str(greeting()).view_of())
+    scope {
+        let reader = fork { scan.run(root) }
+        while sent {
+            let .Some(b) = scan.next() else { break }
+            let packed = b.packed(mut counted)
+            let size = std.bytes.Bytes.with_capacity(4)
+            size.push_u32_le(packed.len().to_u32())
+            sent = send(size.view_of()) && send(packed.view_of())
+        }
+        scan.cancel()
+        reader.join_ok()
+    }
+    if sent && send([0, 0, 0, 0]) { 0 } else { 1 }
+}
+
+priv fn send(bytes: [u8]) -> bool needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(bytes)?; true } catch { std.sys.IoError { .. } => false } }
+
+/// A folder on its way to the other machine, with what is in it.
+@derive(bind.Pack) priv struct SentFolder { id: u32, loose: u64, files: u32, newest: u32, marks: u16, denied: bool, kids: Vec<SentKid> }
+@derive(bind.Pack) priv struct SentKid { id: u32, name: Vec<u8>, dir: bool, bytes: u64, newest: u32 }
+
+/// `counted` holds the hard links that were sent before. The space of a file with several names
+/// goes to the first one here, so the other side does not hear about links.
+fn Batch.packed(b: Batch, mut counted: std.Set<(u64, u64)>) -> Vec<u8> {
+    let own = std.Map.new<u32, u64>()
+    for l in b.links { if counted.insert((l.dev, l.shared)) { own.insert(l.id, (own.get(l.id) ?? 0) + l.bytes) } }
+    let folders: Vec<SentFolder> = []
+    for l in b.listed {
+        let kids: Vec<SentKid> = []
+        for i in l.kids_at.to_u64()..l.kids_end.to_u64() {
+            let k = b.kids[i]
+            kids.push(SentKid { id: k.id, name: b.names.view_range(k.name_at.to_u64(), k.name_at.to_u64() + k.name_len.to_u64()).to_vec(), dir: k.dir, bytes: if k.dir { 0 } else { k.bytes + (own.get(k.id) ?? 0) }, newest: k.newest })
+        }
+        folders.push(SentFolder { id: l.id, loose: l.loose + (own.get(l.id) ?? 0), files: l.files, newest: l.newest, marks: l.marks, denied: l.denied, kids })
+    }
+    let out = std.buf.new<u8>()
+    folders.pack(mut out)
+    Vec { items: out }
+}
+
+/// What has arrived so far. A `Disk` trusts its batches, so each one from another machine is
+/// checked here first.
+struct Arrived {
+    greeted: bool = false
+    /// For every node, whether its parent named it and whether it was listed. A file counts as listed.
+    seen: Vec<u8> = [SEEN_NAME]
+    named: u64 = 1
+    /// Nodes with only one of the two. The scan is complete at zero.
+    open: u64 = 1
+    bytes: u64 = 0
+}
+
+enum Step { More, Found(Batch), End, Bad }
+
+priv const SEEN_NAME: u8 = 1
+priv const SEEN_LIST: u8 = 2
+/// The workers of a scan take numbers in turn, so only numbers of batches that are still on their
+/// way can be missing. More than this is not a scan, and would only use up memory.
+priv const AHEAD: u64 = 1 << 23
+priv const MOST_BYTES: u64 = 1 << 60
+
+/// Reads the next frame of `data` from `at` on, and moves `at` behind it.
+fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
+    if !a.greeted {
+        let hello = greeting()
+        if data.len < hello.len() { return .More }
+        if std.text.from_utf8_lossy(data[0..hello.len()]) != hello { return .Bad }
+        a.greeted = true
+        at = hello.len()
+    }
+    if data.len - at < 4 { return .More }
+    let size = std.bytes.load_u32_le(data, at).to_u64()
+    if size == 0 { return if a.open == 0 { .End } else { .Bad } }
+    if size > MAX_FRAME { return .Bad }
+    if data.len - at - 4 < size { return .More }
+    let from = at + 4
+    at = from + size
+    if a.take(data[from..at]) is .Some(b) { .Found(move b) } else { .Bad }
+}
+
+/// The batch in a frame, or nothing when it does not fit the tree. A parent has a lower number
+/// than its children, so no folder can be inside itself.
+fn Arrived.take(mut a: Arrived, raw: [u8]) -> Option<Batch> {
+    let folders = try {
+        let r = bind.reader_with_limit(raw, MAX_FRAME)?
+        let all = Vec.unpack<SentFolder>(raw, mut r)?
+        bind.finished(raw, r)?
+        all
+    } catch { bind.TooLarge { .. } => return .None, std.Malformed { .. } => return .None }
+    let b = Batch.new()
+    for f in folders {
+        if !a.add_bytes(f.loose) || !a.mark(f.id, SEEN_LIST) { return .None }
+        let kids_at = b.kids.len().to_u32()
+        for k in f.kids {
+            if k.id <= f.id || k.name.len() > 0xFFFF || !a.add_bytes(k.bytes) || !a.mark(k.id, if k.dir { SEEN_NAME } else { SEEN_NAME | SEEN_LIST }) { return .None }
+            b.add_kid(k.id, k.name.view_of(), k.dir, k.bytes, k.newest)
+        }
+        b.listed.push(Listed { id: f.id, loose: f.loose, files: f.files, newest: f.newest, marks: f.marks, denied: f.denied, kids_at, kids_end: b.kids.len().to_u32(), links_at: 0 })
+    }
+    .Some(move b)
+}
+
+/// Adds to the total, unless a sum of the tree could then overflow.
+priv fn Arrived.add_bytes(mut a: Arrived, bytes: u64) -> bool {
+    if bytes > MOST_BYTES || a.bytes + bytes > MOST_BYTES { return false }
+    a.bytes += bytes
+    true
+}
+
+/// Marks a node, unless it has the mark already or its number is out of reach.
+priv fn Arrived.mark(mut a: Arrived, id: u32, seen: u8) -> bool {
+    let i = id.to_u64()
+    if i >= a.named + AHEAD { return false }
+    if i >= a.seen.len() { a.seen.resize_u8(i + 1, 0) }
+    let before = a.seen[i]
+    if (before & seen) != 0 { return false }
+    a.seen[i] = before | seen
+    if (seen & SEEN_NAME) != 0 { a.named += 1 }
+    if before != 0 { a.open -= 1 } else if seen != (SEEN_NAME | SEEN_LIST) { a.open += 1 }
+    true
+}
+
+/// Scans `root`, here or on `host`, and returns when all of it is in the channel. When the
+/// connection fails, the last batch says why.
+pub fn Scan.read_from(s: Scan, host: str, root: str) needs { std.tasks.Tasks, std.os.Libc, Folder, std.sys.Fs, std.sys.Process } {
+    if host == "" { s.run(root); return }
+    let lost = s.follow(host, root)
+    if lost != "" { let _ = s.found.send(Batch { lost, ..Batch.new() }) }
+    s.found.close()
+}
+
+/// Says why the scan is not complete, or nothing.
+priv fn Scan.follow(s: Scan, host: str, root: str) -> str needs { std.sys.Process } {
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let ssh = try { std.sys.spawn_io(agent_on(host, "scan", root), options)? } catch { std.sys.IoError { .. } => return "ssh did not start" }
+    let arrived = Arrived {}
+    let data = std.bytes.Bytes.new()
+    while !s.stop.load(.Acquire) {
+        let got = try { ssh.read_stdout_within(mut data, 100_000_000)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { continue } else { 0 } }
+        if got == 0 {
+            // `ssh` says why on the other pipe. Two seconds are enough, because it can stay open.
+            let said = std.bytes.Bytes.new()
+            for _ in 0u64..20 {
+                if s.stop.load(.Acquire) { break }
+                let more = try { ssh.read_stderr_within(mut said, 100_000_000)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { continue } else { 0 } }
+                if more == 0 { break }
+            }
+            (move ssh).abort()
+            return ssh_problem(host, std.text.from_utf8_lossy(said.view_of()))
+        }
+        let at: u64 = 0
+        loop {
+            match arrived.next(data.view_of(), mut at) {
+                .More => break
+                .Found(b) => { let _ = s.found.send(move b); continue() }
+                .End => { (move ssh).abort(); return "" }
+                .Bad => { (move ssh).abort(); return "$host sent something that is not from Leech" }
+            }
+        }
+        if at > 0 {
+            let rest = std.bytes.Bytes.with_capacity(data.len() - at)
+            rest.push_bytes(data.view_range(at, data.len()))
+            data = move rest
+        }
+    }
+    (move ssh).abort()
+    ""
+}

@@ -76,6 +76,25 @@ A file with several hard links, as pnpm makes them, counts once, for the folder 
 
 `--json` prints one object with `schema: 1`. Sizes are bytes, `level` is `safe`, `review` or `keep`, and `kind` keeps its name between versions while `label` is for people. `totals` adds up `items` before `--limit` and `--level`. `docker` holds Docker's own numbers and is not part of `totals`. The exit code is 0, 1 when the folder cannot be read or 2 for wrong arguments.
 
+## Another machine
+
+`leech HOST:FOLDER` shows the disk of a machine that you reach with `ssh`, in the window on this one:
+
+```sh
+leech dev-1:/                      # the whole machine
+leech me@dev-1:~/dev
+```
+
+The other machine needs a Leech from the same source, on its `PATH` or in `~/.local/bin`. On a server a build without a window is enough:
+
+```sh
+tools/linux.sh build --headless -- --release
+ssh dev-1 mkdir -p .local/bin
+scp leech dev-1:.local/bin/leech
+```
+
+Leech runs `ssh` without asking for anything, so the connection must work without a password prompt. The scan runs over there and only sends names, sizes and dates. This view is for looking: **Move to Trash**, **Show in Folder** and the Git checks work on this machine only. To clean up, run `leech report` on the other one.
+
 ## Build for Windows
 
 Use Blood 0.0.22 on Linux or macOS to generate the Windows build files.
