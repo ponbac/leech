@@ -1009,6 +1009,7 @@ static inline LRESULT def_window_proc_unborrowed(
 // poll returns, the program draws its next frame, and the next poll goes back into the loop of Windows.
 static _Thread_local LPVOID tl_win_main_fiber = NULL;
 static _Thread_local LPVOID tl_win_pump_fiber = NULL;
+static _Thread_local bool   tl_win_in_modal_loop = false;
 #define MODAL_TIMER_ID 1u
 
 static void CALLBACK leave_modal_loop(HWND hwnd, UINT msg, UINT_PTR id, DWORD now) {
@@ -1017,9 +1018,13 @@ static void CALLBACK leave_modal_loop(HWND hwnd, UINT msg, UINT_PTR id, DWORD no
 }
 
 static LRESULT def_window_proc_modal(UiHostBorrow *wb, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    // A click on the title bar comes here and then again as WM_SYSCOMMAND. One timer is for both.
+    if (tl_win_in_modal_loop) return def_window_proc_unborrowed(wb, hwnd, msg, wp, lp);
+    tl_win_in_modal_loop = true;
     (void)SetTimer(hwnd, MODAL_TIMER_ID, USER_TIMER_MINIMUM, leave_modal_loop);
     LRESULT r = def_window_proc_unborrowed(wb, hwnd, msg, wp, lp);
     (void)KillTimer(hwnd, MODAL_TIMER_ID);
+    tl_win_in_modal_loop = false;
     return r;
 }
 
@@ -1981,13 +1986,11 @@ static void CALLBACK pump_fiber(LPVOID param) {
 }
 
 static void pump_win_messages(void) {
-    if (!tl_win_main_fiber) {
-        tl_win_main_fiber = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH);
-    }
-    if (tl_win_main_fiber && !tl_win_pump_fiber) {
-        tl_win_pump_fiber = CreateFiberEx(0u, 0u, FIBER_FLAG_FLOAT_SWITCH, pump_fiber, NULL);
-    }
-    if (tl_win_pump_fiber) SwitchToFiber(tl_win_pump_fiber); else pump_messages_here();
+    LPVOID here = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH);
+    if (here && !tl_win_pump_fiber) tl_win_pump_fiber = CreateFiberEx(0u, 0u, FIBER_FLAG_FLOAT_SWITCH, pump_fiber, NULL);
+    if (!tl_win_pump_fiber || here == tl_win_pump_fiber) { pump_messages_here(); return; }
+    tl_win_main_fiber = here;
+    SwitchToFiber(tl_win_pump_fiber);
 }
 
 // -----------------------------------------------------------------------------
@@ -2544,7 +2547,8 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
         s->next_tick_ns = now;
     }
     bool frame_ready_woke = false;
-    if (empty && !explicit_wake && !ui_shell_core_is_closing(&s->core)) {
+    // In a loop of Windows the pump has already waited for the timer.
+    if (empty && !explicit_wake && !tl_win_in_modal_loop && !ui_shell_core_is_closing(&s->core)) {
         DWORD timeout = wait_ms > 2000uLL ? 2000u : (DWORD)wait_ms;
         HANDLE frame_ev = NULL;
         if (drive_ticks) {
