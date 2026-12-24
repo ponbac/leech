@@ -7,6 +7,9 @@ const MOST_PLACES: u64 = 12
 
 @derive(Copy, Eq) enum ChoiceState { Off, Waiting, Reading, Ready, Failed }
 
+/// The task that a machine has. It gets the next one after that.
+@derive(Copy, Eq) enum Busy { Idle, Checks, Moves }
+
 /// A folder on a machine. There is one for each machine, and this one comes first.
 struct Choice {
     /// `[user@]host`, or nothing for this machine, and the folder as the user typed it.
@@ -20,8 +23,7 @@ struct Choice {
     problem: str = ""
     /// Where to sign in, while the connection waits for that.
     link: str = ""
-    /// Whether it has a task of this window. It gets the next one after that.
-    works: bool = false
+    works: Busy = .Idle
     space: Space = Space {}
     began: f32 = 0.0
     took: f32 = 0.0

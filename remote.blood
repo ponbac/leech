@@ -269,6 +269,7 @@ priv fn Reader.tell(r: Reader, l: Line, move what: Heard) { let _ = l.news.send(
 /// all of it.
 fn Line.read_next(l: Line) needs { std.tasks.Tasks, std.os.Libc, Folder, Volume, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process } {
     let r = try { l.todo.recv()? } catch { std.sync.ChannelClosed {} => return }
+    if !r.wanted(l) { return }
     let asked = false
     let problem = if r.host != "" { r.follow(l, mut asked) } else if r.task.is_some() { r.work(l) } else { r.read(l) }
     let .Some(t) = r.task else { r.tell(l, .End(problem)); return }
@@ -324,8 +325,10 @@ priv fn Reader.follow(r: Reader, l: Line, mut asked: bool) -> str needs { std.sy
         // Nothing is asked before the other side is a Leech that understands it. This never waits, because
         // the other side can stop reading.
         if arrived.greeted && !request.is_empty() {
-            let n: u64 = try { ssh.write_some(request.view_of())? } catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { 0 } else { request.len() } }
-            if n > 0 { asked = true; request = rest_of(request, n) }
+            try {
+                let n = ssh.write_some(request.view_of())?
+                if n > 0 { asked = true; request = rest_of(request, n) }
+            } catch { std.sys.IoError { kind, .. } => if !(kind is .WouldBlock) { request = std.bytes.Bytes.new() } }
         }
         let got: Option<u64> = try { .Some(ssh.read_stdout_within(mut data, 100_000_000)?) } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) } }
         if got == Option.Some(0) {

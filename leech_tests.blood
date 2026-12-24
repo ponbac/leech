@@ -2088,6 +2088,19 @@ test "a move waits for the checks of its machine, and an old check answers for n
     a.answers(1, [.Trashed { node: 1, problem: "" }])
     a.answers(0, [.Trashed { node: 2, problem: "" }])
     assert !a.busy && a.found() == 90_000_000 - 20_000_000
+    // Stop and an error count until the task is over, also when no answer is missing.
+    a.act(.CheckAll)
+    a.unchecked.push(Ask { node: 7, path: "/x/old" })
+    a.tells(1, .Did(.Checked { node: 2, review: Review {} }))
+    a.tells(1, .Worked("gone"))
+    assert a.checking == [2] && a.unchecked.is_empty() && a.calls() == [1]
+    a.act(.Dismiss(1))
+    a.unchecked.push(Ask { node: 7, path: "/x/old" })
+    a.next_tasks()
+    a.tells(1, .Did(.Checked { node: 2, review: Review {} }))
+    assert a.checking == [2] && a.places[1].works == .Checks
+    a.act(.StopChecks)
+    assert a.places[0].works == .Idle && a.places[1].works == .Idle
     // The same for a machine that was away for a moment.
     a.act(.CheckAll)
     old = a.turns[1]
@@ -2136,6 +2149,19 @@ test "what another machine says about a folder has one line and names no other f
     assert Did.Checked { node: 1, review: bad }.tidy().is_none()
     let .Some(.Trashed { problem, .. }) = Did.Trashed { node: 1, problem: "gio: no\nroom" }.tidy() else { assert false; return }
     assert problem == "gio: no room"
+}
+
+test "folders go to the Trash one after the other, as long as somebody hears it" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let t = Task { trash: true, asks: [Ask { node: 1, path: "" }, Ask { node: 2, path: "" }] }
+        let heard: Vec<u64> = []
+        for most in 0..4u64 {
+            let calls: u64 = 0
+            let all = t.run("", |did| { if did is .Some(_) { heard.push(most) }; calls += 1; calls <= most })
+            assert all == false
+        }
+        assert heard == [1, 2, 3, 3] && t.run("", |_| true)
+    }
 }
 
 test "only a full path that is certain goes to the Trash" {

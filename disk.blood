@@ -53,7 +53,7 @@ pub struct Source {
     /// Its first node, which stands for the folder itself, and the one after its last.
     node: u32 = 0
     end: u32 = NONE
-    /// The machine that it is on, or nothing for this one. Leech changes nothing on another machine.
+    /// The machine that it is on, or nothing for this one.
     host: str
     root: str
     /// The path to show for it, and whether it is all of the machine.

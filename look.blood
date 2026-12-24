@@ -163,7 +163,7 @@ priv fn place_line(a: App, mut v: ui.View<Msg>, w: f32, i: u64) {
             v.button_box("sign", "Open login.tailscale.com", .Fixed(212.0), .Fixed(26.0), control(mut v, true), .OpenLink(p.link.clone()))
             return
         }
-        v.text("text", fit(mut v, "$name · ${p.problem}", w - (if p.host == "" { 116.0 } else { 190.0 }), f, .Middle), font(mut v, 13.0, ui.FACE_MEDIUM, 0.92))
+        v.text("text", fit(mut v, "$name · ${p.problem}", w - (if p.state == .Ready { 100.0 } else if p.host == "" { 116.0 } else { 190.0 }), f, .Middle), font(mut v, 13.0, ui.FACE_MEDIUM, 0.92))
         v.space()
         // What was read of it is still good when only a check failed.
         if p.state == .Ready { v.button_box("dismiss", "Close", .Fixed(60.0), .Fixed(26.0), control(mut v, false), .Dismiss(i)); return }
