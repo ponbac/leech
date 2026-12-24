@@ -42,6 +42,8 @@ priv const INSTALLED: u8 = 5
 /// What the panel lists: folders that can go, linked worktrees, or the threads of T3 Code.
 @derive(Copy, Eq) pub enum Shelf { Cleanup, Worktrees, Threads }
 
+fn Shelf.ix(s: Shelf) -> u64 { match s { .Cleanup => 0, .Worktrees => 1, .Threads => 2 } }
+
 /// What a thread takes below the folder on the map, and whether the filters let it through.
 @derive(Copy) pub struct Use { bytes: u64 = 0, touched: u32 = 0, shown: bool = false }
 
@@ -64,6 +66,9 @@ pub struct Disk {
     threads: Vec<Thread> = []
     uses: Vec<Use> = []
     workers: std.Map<u32, Vec<u64>> = std.Map.new()
+    /// For a folder that T3 made and a thread that works there, the subagent that it is for, or NONE
+    /// for the thread itself.
+    made_for: std.Map<(u32, u64), u32> = std.Map.new()
     own: std.Map<u32, u64> = std.Map.new()
     shelf: Shelf = .Cleanup
     /// The item that is a node or holds it, by node, for bloat only.
@@ -219,6 +224,8 @@ pub fn Disk.finish(mut d: Disk) {
             let mine = users(d.threads, short_name(d.path(node)), d.is_linked(node))
             let threads: view Vec<Thread> = d.threads
             mine.sort_by { (a: u64, b: u64) -> Ordering => threads[b].owner.state.cmp(threads[a].owner.state) }
+            let path = short_name(d.path(node))
+            for w in mine { if threads[w].folders.contains(path) { d.made_for.insert((node, w), threads[w].agent_at(path)) } }
             if !mine.is_empty() { d.workers.insert(node, move mine) }
         }
         d.own = d.own_sizes(places)
@@ -282,7 +289,10 @@ pub struct Filters {
     thread: Option<u32> = .None
 }
 
-fn Filters.active(f: Filters) -> bool { f.shelf != .Cleanup || f.age != 0 || f.size != 0 || f.categories != 0 || f.query != "" }
+fn Filters.active(f: Filters) -> bool { f.shelf != .Cleanup || f.narrow() }
+
+/// Whether the user left something out.
+fn Filters.narrow(f: Filters) -> bool { f.age != 0 || f.size != 0 || f.categories != 0 || f.query != "" }
 
 /// The rows of the panel are kinds or, for threads, states. `categories` has a bit for each.
 fn row_bit(row: u64) -> u32 { 1u32 << row.to_u32() }
@@ -320,10 +330,11 @@ pub fn Disk.measure(mut d: Disk, f: Filters, scope: u32) {
         if f.shelf == .Threads {
             // The most active thread decides, as it does about the verdict.
             let .Some(w) = d.lead(it.node, f.thread) else { continue }
+            if f.thread.is_some() && !has_all("${d.threads[w].about()} ${d.below(it.node)} ${d.made_title(it.node, f.thread)}", terms) { continue }
             row = d.threads[w].owner.state.ix()
         } else {
             if bytes < MIN_BYTES[f.size] || it.age_days(d.now) < AGES[f.age] { continue }
-            if !has_all("${d.below(it.node)} ${it.kind.label()}", terms) { continue }
+            if !has_all("${d.below(it.node)} ${it.kind.label()} ${d.made_title(it.node, .None)}", terms) { continue }
             d.sums[row].count += 1
         }
         d.sums[row].bytes += bytes
@@ -375,6 +386,39 @@ fn Disk.is_linked(d: Disk, node: u32) -> bool { (d.nodes[node.to_u64()].marks & 
 /// The threads that work in the place at `node`, the most active first.
 fn Disk.workers_of(d: Disk, node: u32) -> Vec<u64> { d.workers.get(node) ?? [] }
 
+/// The number of the subagent that `folder` is for, or NONE.
+priv fn Thread.agent_at(t: Thread, folder: str) -> u32 {
+    for i in 0..t.agents.len() { if t.agents[i].folder == folder { return i.to_u32() } }
+    NONE
+}
+
+/// A thread and the number of a subagent in it, or NONE for the thread itself.
+@derive(Copy, Eq) struct Maker { thread: u64, agent: u32 }
+
+/// Who the folder at `node` was made for. When several threads use it, that is `only` or else the
+/// most active one. Nothing for a folder that merely lies in the one of a thread, because that has
+/// a name of its own.
+fn Disk.maker(d: Disk, node: u32, only: Option<u32>) -> Option<Maker> {
+    let .Some(all) = d.workers.get_view(node) else { return .None }
+    let thread = if only is .Some(t) { t.to_u64() } else { all[0] }
+    if d.made_for.get_view((node, thread)) is .Some(agent) { .Some(Maker { thread, agent: agent.to_owned() }) } else { .None }
+}
+
+fn Disk.maker_title(d: Disk, m: Maker) -> str {
+    let t: view Thread = d.threads[m.thread]
+    if m.agent == NONE { t.owner.title.clone() } else { t.agents[m.agent.to_u64()].title.clone() }
+}
+
+priv fn Disk.made_title(d: Disk, node: u32, only: Option<u32>) -> str { if d.maker(node, only) is .Some(m) { d.maker_title(m) } else { "" } }
+
+/// What the search knows a thread by, besides its folders.
+priv fn Thread.about(t: Thread) -> str { "${t.owner.title} ${t.owner.project} ${t.owner.id}" }
+
+fn Disk.maker_link(d: Disk, m: Maker) -> str {
+    let t: view Thread = d.threads[m.thread]
+    thread_link(t.machine, if m.agent == NONE { t.owner.id } else { t.agents[m.agent.to_u64()].id })
+}
+
 /// The first of them that the filters show.
 fn Disk.lead(d: Disk, node: u32, only: Option<u32>) -> Option<u64> {
     for w in d.workers_of(node) { if d.uses[w].shown && !(only is .Some(t) && t.to_u64() != w) { return .Some(w) } }
@@ -412,7 +456,10 @@ priv fn Disk.thread_uses(d: Disk, f: Filters, terms: Vec<str>, scope: u32) -> Ve
     for i in 0..uses.len() {
         let t: view Thread = d.threads[i]
         let u = uses[i]
-        uses[i].shown = u.bytes > 0 && u.bytes >= MIN_BYTES[f.size] && days_since(u.touched, d.now) >= AGES[f.age] && has_all("${t.owner.title} ${t.owner.project} ${t.owner.id} ${std.text.join(t.folders, " ")}", terms)
+        let agents: Vec<str> = [a.title.clone() for a in t.agents]
+        // The search in an open thread is for its folders.
+        let found = f.thread == Option.Some(i.to_u32()) || has_all("${t.about()} ${std.text.join(t.folders, " ")} ${std.text.join(agents, " ")}", terms)
+        uses[i].shown = found && u.bytes > 0 && u.bytes >= MIN_BYTES[f.size] && days_since(u.touched, d.now) >= AGES[f.age]
     }
     uses
 }

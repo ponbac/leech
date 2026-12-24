@@ -3,7 +3,7 @@
 namespace leech
 
 /// Goes up when either side would misread the other.
-priv const PROTOCOL: u64 = 2
+priv const PROTOCOL: u64 = 3
 /// Comes before a scan, so that text from a login script is not taken for one.
 priv fn greeting() -> str { "leech scan $PROTOCOL\n" }
 
@@ -147,8 +147,11 @@ fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
     if !a.told {
         a.told = true
         let threads = try { std.json.decode<Vec<Thread>>(std.text.from_utf8_lossy(data[from..at]))? } catch { std.json.Bad { .. } => return .Bad }
-        for t in threads { for f in t.folders { if !f.starts_with("/") { return .Bad } } }
-        for t in mut threads { t.owner.title = one_line(t.owner.title); t.owner.project = one_line(t.owner.project) }
+        for t in threads {
+            for f in t.folders { if !f.starts_with("/") { return .Bad } }
+            for g in t.agents { if !g.folder.starts_with("/") { return .Bad } }
+        }
+        for t in mut threads { t.tidy() }
         return .Found(Batch { threads, ..Batch.new() })
     }
     if a.take(data[from..at]) is .Some(b) { .Found(move b) } else { .Bad }

@@ -29,9 +29,25 @@ pub fn Phase.title(p: Phase) -> str {
     roots: Vec<str>
     /// Their open pull requests, as T3 last saw them.
     pulls: Vec<OpenPull>
+    /// The subagents that T3 made a folder of their own for.
+    agents: Vec<Agent>
+    /// The name that T3 gave to the machine, for links.
+    machine: str
 }
 
 @derive(std.Json) pub struct OpenPull { number: u64, branch: str }
+@derive(std.Json) pub struct Agent { id: str, title: str, folder: str }
+
+/// Opens a thread in the T3 Code app, which also knows the threads of the machines that it is
+/// connected to. Nothing without the name of the machine, and on Windows, where Leech reads no threads.
+fn thread_link(machine: str, id: str) -> str {
+    if machine == "" || std.os.target_os() == 2 { return "" }
+    let out = "t3code://threads/"
+    std.enc.push_percent(mut out, machine, .Component)
+    out.push("/")
+    std.enc.push_percent(mut out, id, .Component)
+    out
+}
 
 /// Reads T3's own database, because no command of T3 says which folder a thread uses. The format
 /// is private to T3, so another version can make this fail. It then says so and guesses nothing.
@@ -43,11 +59,14 @@ fn read_threads(home: str) -> Result<Vec<Thread>, str> needs { std.sys.Process, 
         return .Err { error: "Cannot read the threads of T3 Code. That needs sqlite3, and a version of T3 Code that Leech knows" }
     }
     let list = try { std.json.decode<Vec<Thread>>(text)? } catch { std.json.Bad { .. } => return .Err { error: "Cannot read the threads of this version of T3 Code" } }
+    let machine = (std.sys.Fs.read_text("$home/userdata/environment-id") ?? "").trim().clone()
     for t in mut list {
-        t.owner.title = one_line(t.owner.title)
-        t.owner.project = one_line(t.owner.project)
+        t.tidy()
+        t.machine = machine.clone()
         t.folders = real_folders(t.folders)
         t.roots = real_folders(t.roots)
+        for a in mut t.agents { a.folder = std.path.resolve(a.folder) ?? "" }
+        t.agents.retain(|a: Agent| -> bool { a.folder != "" })
     }
     .Ok { value: move list }
 }
@@ -71,6 +90,7 @@ fn threads_below(home: str, root: str) -> Vec<Thread> needs { std.sys.Process, s
         t.pulls.clear()
         t.folders.retain(|f: str| -> bool { within(f, at) || within(at, f) })
         t.roots.retain(|f: str| -> bool { within(f, at) })
+        t.agents.retain(|a: Agent| -> bool { within(a.folder, at) })
     }
     list.retain(|t: Thread| -> bool { !t.folders.is_empty() || !t.roots.is_empty() })
     list
@@ -82,6 +102,13 @@ fn Owner.about(o: Owner) -> str { "${o.state.title()}${if o.project == "" { "" }
 fn t3_home() -> str needs { std.sys.Env } {
     let set = std.sys.Env.var("T3CODE_HOME") ?? ""
     if set == "" { "${home_folder()}/.t3" } else { set }
+}
+
+/// Titles as the window and a terminal can show them.
+fn Thread.tidy(mut t: Thread) {
+    t.owner.title = one_line(t.owner.title)
+    t.owner.project = one_line(t.owner.project)
+    for a in mut t.agents { a.title = one_line(a.title) }
 }
 
 /// A title without line breaks, and without what a terminal takes for a command.
@@ -124,14 +151,20 @@ fn Review.ask_threads(mut r: Review, threads: Result<Vec<Thread>, str>, path: st
 /// One JSON list of `Thread`. A run without an end is still going on, or waits for its turn.
 priv const THREADS: str = """
 with t as (
-  select thread_id, coalesce(json_extract(payload_json, '$$.lineage.rootThreadId'), thread_id) top, title, project_id, archived_at, deleted_at, payload_json j
+  select thread_id, coalesce(json_extract(payload_json, '$$.lineage.rootThreadId'), thread_id) top, title, project_id, created_at, archived_at, deleted_at, payload_json j
   from orchestration_v2_projection_threads
 ), roots as (
   select workspace_root from projection_projects where workspace_root is not null
+), work as (
+  select top, thread_id, t.title, t.created_at, coalesce(json_extract(j, '$$.worktreePath'), workspace_root) path
+  from t left join projection_projects using (project_id)
 ), folders as (
   select top, json_group_array(distinct path) filter (where path not in roots) list, json_group_array(distinct path) filter (where path in roots) roots
-  from (select top, coalesce(json_extract(j, '$$.worktreePath'), workspace_root) path from t left join projection_projects using (project_id))
-  where path is not null
+  from work where path is not null
+  group by top
+), agents as (
+  select top, json_group_array(json_object('id', thread_id, 'title', title, 'folder', path)) filter (where thread_id <> top) list
+  from (select top, thread_id, title, path, min(iif(thread_id = top, '', created_at)) from work where path is not null and path not in roots group by top, path)
   group by top
 ), live as (
   select distinct top from t join orchestration_v2_projection_runs r using (thread_id) where r.completed_at is null
@@ -146,6 +179,6 @@ select json_group_array(json_object(
   'state', case when t.top in live then 'running' when t.deleted_at is not null then 'deleted' when t.archived_at is not null then 'archived'
     when json_extract(j, '$$.settledOverride') = 'settled' then 'settled'
     when json_extract(j, '$$.snoozedUntil') > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') then 'snoozed' else 'open' end,
-  'folders', json(folders.list), 'roots', json(folders.roots), 'pulls', json(coalesce(pulls.list, '[]'))))
-from folders join t on t.thread_id = folders.top left join pulls on pulls.top = folders.top left join projection_projects p on p.project_id = t.project_id
+  'folders', json(folders.list), 'roots', json(folders.roots), 'pulls', json(coalesce(pulls.list, '[]')), 'agents', json(coalesce(agents.list, '[]')), 'machine', ''))
+from folders join t on t.thread_id = folders.top left join pulls on pulls.top = folders.top left join agents on agents.top = folders.top left join projection_projects p on p.project_id = t.project_id
 """
