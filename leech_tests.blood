@@ -990,9 +990,8 @@ test "a scan from another machine is complete only when every folder arrived" {
     mixed.kids[1].dir = false
     assert steps(stream([mixed, named(2, [], 0)], [0, 0, 0, 0]).view_of(), 1000) == "f!"
     assert steps(stream([named(0, [("app", 1)], 0), named(2, [], 0)], [0, 0, 0, 0]).view_of(), 1000) == "ff!"
-    // A login script, and a frame that is too large.
+    // A login script.
     assert steps(std.bytes.of_str("Welcome to dev-1, the server\n").view_of(), 1000) == "!"
-    assert steps(stream([], [255, 255, 255, 255]).view_of(), 1000) == "!"
 }
 
 test "a batch that does not fit the tree is refused" {

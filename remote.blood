@@ -6,9 +6,6 @@ namespace leech
 priv const PROTOCOL: u64 = 1
 /// Comes before a scan, so that text from a login script is not taken for one.
 priv fn greeting() -> str { "leech scan $PROTOCOL\n" }
-/// A frame is the length of a packed batch in four bytes, and the batch. A length of zero says that
-/// the scan is complete.
-priv const MAX_FRAME: u64 = 256 << 20
 
 /// The host and the folder in `[user@]host:[folder]`, or nothing for a path on this machine. One
 /// letter before the colon is a Windows drive.
@@ -122,7 +119,10 @@ priv const SEEN_LIST: u8 = 2
 priv const AHEAD: u64 = 1 << 23
 priv const MOST_BYTES: u64 = 1 << 60
 
-/// Reads the next frame of `data` from `at` on, and moves `at` behind it.
+/// Reads the next frame of `data` from `at` on, and moves `at` behind it. A frame is the length of a
+/// packed batch in four bytes, and the batch. A length of zero says that the scan is complete. A
+/// folder can hold any number of others, so no length is too large. Only data that arrived takes up
+/// memory.
 fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
     if !a.greeted {
         let hello = greeting()
@@ -134,7 +134,6 @@ fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
     if data.len - at < 4 { return .More }
     let size = std.bytes.load_u32_le(data, at).to_u64()
     if size == 0 { return if a.open == 0 { .End } else { .Bad } }
-    if size > MAX_FRAME { return .Bad }
     if data.len - at - 4 < size { return .More }
     let from = at + 4
     at = from + size
@@ -145,7 +144,7 @@ fn Arrived.next(mut a: Arrived, data: [u8], mut at: u64) -> Step {
 /// than its children, so no folder can be inside itself.
 fn Arrived.take(mut a: Arrived, raw: [u8]) -> Option<Batch> {
     let folders = try {
-        let r = bind.reader_with_limit(raw, MAX_FRAME)?
+        let r = bind.reader_with_limit(raw, raw.len)?
         let all = Vec.unpack<SentFolder>(raw, mut r)?
         bind.finished(raw, r)?
         all
