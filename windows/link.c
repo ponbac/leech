@@ -8,6 +8,7 @@
 #pragma comment(lib, "dwmapi")
 #pragma comment(lib, "imm32")
 #pragma comment(lib, "ole32")
+#pragma comment(lib, "uuid")
 #pragma comment(lib, "oleaut32")
 #pragma comment(lib, "dxguid")
 #pragma comment(lib, "user32")
