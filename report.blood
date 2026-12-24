@@ -242,7 +242,7 @@ fn report(d: Disk, min: u64, older: u64) -> Report needs { std.sys.Process, std.
     let notes: Vec<str> = []
     if d.denied > 0 { notes.push("Folders that could not be read, whose space is missing here: ${count_text(d.denied)}.") }
     let trees = Total {}
-    for it in d.items { if it.kind == .Tree { trees.count += 1; trees.bytes += d.own_bytes(it.node) } }
+    for bytes in d.own_sizes(d.trees).values() { trees.count += 1; trees.bytes += bytes }
     Report {
         schema: SCHEMA, root: usual_path(d.root), bytes: d.bytes(0), files: d.files, unreadable: d.denied, volumes, totals, items
         folders: d.heavy(), large_files: d.large(min, older, taken), worktrees: trees, docker: docker(d.root, mut notes), notes
@@ -320,6 +320,7 @@ priv fn ask(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process
 fn tree_report(d: Disk, online: bool, threads: Result<Vec<Thread>, str>) -> TreeReport needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     let trees: Vec<Item> = []
     for it in d.items { if it.kind == .Tree { trees.push(it) } }
+    let own = d.own_sizes(d.trees)
     let found = std.tasks.for_n_bounded(trees.len(), CHECKS, |i: u64| -> Tree {
         let it = trees[i]
         let path = usual_path(d.path(it.node))
@@ -328,7 +329,7 @@ fn tree_report(d: Disk, online: bool, threads: Result<Vec<Thread>, str>) -> Tree
         if online && (r.local == .Clean || r.local == .Ignored) && r.held == "" && !r.main { r.ask_github(path) }
         r.ask_threads(threads, path)
         let verdict = judge_tree(d, it, path, r)
-        Tree { path, branch: r.branch.clone(), bytes: d.own_bytes(it.node), days: it.age_days(d.now), verdict, local: r.local, pushed: r.remote.has_head() || r.pull.state == .Merged, pull_request: r.pull, threads: owners(threads, path) }
+        Tree { path, branch: r.branch.clone(), bytes: own.get(it.node) ?? 0, days: it.age_days(d.now), verdict, local: r.local, pushed: r.remote.has_head() || r.pull.state == .Merged, pull_request: r.pull, threads: owners(threads, path) }
     })
     let totals = Totals {}
     for t in found { totals.add(t.verdict.level, t.bytes) }
@@ -361,16 +362,22 @@ fn thread_report(d: Disk, online: bool, threads: Vec<Thread>) -> ThreadReport ne
         if mine.is_empty() { nobody.totals.add(t.verdict.level, t.bytes); nobody.worktrees.push(move t) }
     }
     uses.push(move nobody)
-    let seen = std.Set.new<u32>()
+    let homes: Vec<(u64, u32)> = []
+    let places = d.trees.clone()
     for i in 0..threads.len() {
         for f in threads[i].folders {
             let .Some(node) = d.find(f) else { continue }
             if d.in_tree(node) { continue }
-            let folder = Large { bytes: d.own_bytes(node), ..d.large_at(node) }
-            if seen.insert(node) { totals.add(.Keep, folder.bytes) }
-            uses[i].totals.add(.Keep, folder.bytes)
-            uses[i].folders.push(move folder)
+            homes.push((i, node))
+            if !places.contains(node) { places.push(node) }
         }
+    }
+    let own = d.own_sizes(places)
+    for node in places { if !d.in_tree(node) { totals.add(.Keep, own.get(node) ?? 0) } }
+    for (i, node) in homes {
+        let folder = Large { bytes: own.get(node) ?? 0, ..d.large_at(node) }
+        uses[i].totals.add(.Keep, folder.bytes)
+        uses[i].folders.push(move folder)
     }
     uses.retain(|u: ThreadUse| -> bool { !u.worktrees.is_empty() || !u.folders.is_empty() })
     for u in mut uses {
@@ -401,17 +408,18 @@ priv fn state_uses(uses: Vec<ThreadUse>) -> Vec<StateUse> {
     out
 }
 
-/// The bytes of the folder `node` without the worktrees in it.
-priv fn Disk.own_bytes(d: Disk, node: u32) -> u64 {
-    let bytes = d.bytes(node)
-    for t in d.trees {
-        if t == node { continue }
-        // Up to the closest worktree around `t`, which is the one that leaves it out.
-        let at = d.parent(t)
-        while at != node && at != 0 && (d.nodes[at.to_u64()].marks & LINKED) == 0 { at = d.parent(at) }
-        if at == node { bytes -= d.bytes(t) }
+/// The bytes of each of `places`. One inside another counts on its own, not for the one around it.
+priv fn Disk.own_sizes(d: Disk, places: Vec<u32>) -> std.Map<u32, u64> {
+    let own = std.Map.new<u32, u64>()
+    for p in places { own.insert(p, d.bytes(p)) }
+    for p in places {
+        let at = p
+        while at != 0 {
+            at = d.parent(at)
+            if own.contains(at) { own.insert(at, (own.get(at) ?? 0) - d.bytes(p)); break }
+        }
     }
-    bytes
+    own
 }
 
 /// Whether `node` is a worktree or in one.

@@ -921,18 +921,18 @@ test "the most active thread decides about a shared worktree" {
     }
 }
 
-priv fn thread(id: str, state: Phase, folders: Vec<str>, pulls: Vec<OpenPull>) -> Thread { Thread { owner: Owner { id: id.clone(), title: "", project: "", state }, folders: folders.clone(), pulls: pulls.clone() } }
+priv fn thread(id: str, state: Phase, folders: Vec<str>, pulls: Vec<OpenPull>) -> Thread { Thread { owner: Owner { id: id.clone(), title: "", project: "", state }, folders: folders.clone(), roots: [], pulls: pulls.clone() } }
 
 test "threads come from the database of T3 with the folders of their subagents" {
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("leecht3")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = std.path.resolve(dir.path())?
-        for name in ["repo", "own"] { put("$root/$name/a.txt")? }
+        for name in ["repo", "own", "own/part"] { put("$root/$name/a.txt")? }
         std.sys.Fs.make_dir_all("$root/userdata")?
         assert run_tool("git", ["init", "-q", "-b", "main", "$root/repo"]) == ""
         assert run_tool("git", ["-C", "$root/repo", "-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base"]) == ""
-        for (name, how) in [("one", ["-qb", "one"]), ("two", ["-qb", "two"]), ("loose", ["-q", "--detach"]), ("nobody", ["-qb", "nobody"]), ("own/inner", ["-qb", "inner"])] {
+        for (name, how) in [("one", ["-qb", "one"]), ("two", ["-qb", "two"]), ("loose", ["-q", "--detach"]), ("nobody", ["-qb", "nobody"]), ("own/inner", ["-qb", "inner"]), ("home", ["-qb", "home"])] {
             assert run_tool("git", ["-C", "$root/repo", "worktree", "add", how[0].clone(), how[1].clone(), "$root/$name"]) == ""
         }
         // A commit that only the detached worktree has.
@@ -941,23 +941,27 @@ test "threads come from the database of T3 with the folders of their subagents" 
         assert run_tool("sqlite3", [file.clone(), T3_TABLES.clone()]) == ""
         assert add_thread(file, "done", "done", "$root/one", "{\"settledOverride\":\"settled\",\"pullRequests\":[{\"number\":5,\"snapshot\":{\"state\":\"open\",\"headBranch\":\"two\"}}]}") == ""
         assert add_thread(file, "helper", "done", "$root/two", "{}") == "" && add_thread(file, "helper2", "done", "$root/loose", "{}") == ""
-        assert add_thread(file, "scratch", "scratch", "$root/own", "{\"snoozedUntil\":\"2020-01-01T00:00:00.000Z\"}") == ""
+        assert add_thread(file, "scratch", "scratch", "$root/own", "{\"snoozedUntil\":\"2020-01-01T00:00:00.000Z\"}") == "" && add_thread(file, "helper3", "scratch", "$root/own/part", "{}") == ""
+        // Both work in the folder of a project that is a worktree, and only one goes on.
+        for (id, more) in [("direct", ""), ("over", ",\"settledOverride\":\"settled\"")] { assert add_thread(file, id, id, "", "{\"worktreePath\":null$more}") == "" }
         assert add_thread(file, "project", "project", "$root/repo", "{}") == "" && add_thread(file, "busy", "busy", "$root/gone", "{}") == ""
-        assert run_tool("sqlite3", [file.clone(), "insert into orchestration_v2_projection_runs values ('busy', null), ('done', '2020-01-01'); insert into projection_projects values ('p', 'App', '$root/repo')"]) == ""
+        assert run_tool("sqlite3", [file.clone(), "insert into orchestration_v2_projection_runs values ('busy', null), ('done', '2020-01-01'); insert into projection_projects values ('p', 'App', '$root/repo'), ('q', 'Home', '$root/home'); update orchestration_v2_projection_threads set project_id = 'q' where thread_id in ('direct', 'over')"]) == ""
 
         let .Ok { value: threads } = read_threads(root) else { assert false; return }
-        // The project's own folder belongs to no thread.
-        assert threads.len() == 3
-        let r = thread_report(read_disk(root), false, threads)
-        assert r.threads.len() == 3
+        let d = read_disk(root)
+        let r = thread_report(d, false, threads)
+        // The main checkout is for all threads of its project.
+        assert r.threads.len() == 4
         for u in r.threads {
             let .Some(o) = u.thread else { assert u.worktrees.len() == 1 && u.worktrees[0].path == "$root/nobody"; continue }
             if o.id == "scratch" {
-                // The folder counts without the worktree in it, which belongs to the thread too.
-                assert o.state == .Open && u.folders.len() == 1 && u.worktrees.len() == 1 && u.worktrees[0].path == "$root/own/inner"
-                assert u.bytes == u.folders[0].bytes + u.worktrees[0].bytes && u.totals.keep.count >= 1
+                // The folder counts without the worktree and the folder of a subagent in it.
+                assert o.state == .Open && u.folders.len() == 2 && u.worktrees.len() == 1 && u.worktrees[0].path == "$root/own/inner"
+                let .Some(own) = d.find("$root/own") else { assert false; continue }
+                assert u.bytes == d.bytes(own) && u.bytes == u.folders[0].bytes + u.folders[1].bytes + u.worktrees[0].bytes
                 continue
             }
+            if o.id == "direct" { assert u.folders.is_empty() && u.worktrees.len() == 1 && u.worktrees[0].path == "$root/home"; continue }
             assert o.id == "done" && o.title == "Title of done" && o.project == "App" && o.state == .Settled && u.worktrees.len() == 3
             for t in u.worktrees {
                 // Nothing is a day old here, so the best that a worktree can get is review.
@@ -967,7 +971,7 @@ test "threads come from the database of T3 with the folders of their subagents" 
             }
         }
         // Each state counts on its own, and everything once.
-        assert r.states.len() == 3 && r.states[0].state == Option.Some(Phase.Settled) && r.states[0].threads == 1
+        assert r.states.len() == 3 && r.states[1].threads == 2 && r.states[0].state == Option.Some(Phase.Settled) && r.states[0].threads == 1
         let sum: u64 = 0
         for s in r.states { sum += s.totals.sum(.None).bytes }
         assert sum == r.totals.sum(.None).bytes

@@ -79,7 +79,7 @@ A file with several hard links, as pnpm makes them, counts once, for the folder 
 
 ### Threads of T3 Code
 
-`leech threads` lists the threads of [T3 Code](https://t3.codes) by state, with the space that each one takes. The folders of subagents count for the thread that started them. `--find TEXT` shows the folders of the threads with that text in the title, project or id, with the commands. A folder that is not in a linked worktree, such as the one that T3 makes for a thread without a project, is always to keep.
+`leech threads` lists the threads of [T3 Code](https://t3.codes) by state, with the space that each one takes. The folders of subagents count for the thread that started them. `--find TEXT` shows the folders of the threads with that text in the title, project or id, with the commands. A folder that is not in a linked worktree, such as the one that T3 makes for a thread without a project, is always to keep. A thread that works in the folder of its project has no folder of its own, so it is listed only when that folder is a linked worktree and the thread is not finished.
 
 The state of the thread also decides about its worktrees, here, in `leech worktrees` and in the window:
 
