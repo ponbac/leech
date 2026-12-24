@@ -155,7 +155,7 @@ priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
 }
 
 /// Everything below the path that the user typed, or nothing and a message.
-priv fn scanned(path: str) -> Option<Disk> needs { std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Folder } {
+priv fn scanned(path: str) -> Option<Disk> needs { std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, std.os.Libc, Folder } {
     let root = absolute(path)
     if !(std.sys.Fs.exists(root) ?? false) { std.sys.Stdio.eprintln("leech: $root does not exist"); return .None }
     let d = Disk.new(real_root(root), seconds_now())

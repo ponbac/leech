@@ -42,6 +42,12 @@ priv const INSTALLED: u8 = 5
 pub struct Disk {
     /// The folder that was read and the path to show for it.
     root: str
+    /// The machine that it is on, or nothing for this one. Leech changes nothing on another machine.
+    host: str = ""
+    /// Whether that machine runs Linux, which decides what belongs to the system.
+    linux: bool
+    /// Why the scan is not complete, or nothing. Only the connection to another machine can fail.
+    lost: str = ""
     nodes: Vec<Node>
     names: std.bytes.Bytes
     /// Largest first once the disk is complete.
@@ -59,14 +65,22 @@ pub struct Disk {
     now: u32
 }
 
-pub fn Disk.new(root: str, now: u32) -> Disk {
-    let d = Disk { root: root.clone(), nodes: [Node { dir: true }], names: std.bytes.Bytes.new(), now }
-    d.nodes[0].role = if linux_system(root) { INSTALLED } else if root.contains("/.") || root.contains("/Library") { SYSTEM } else { PROJECT }
+pub fn Disk.new(root: str, now: u32) -> Disk { Disk.on("", std.os.linux(), root, now) }
+
+fn Disk.on(host: str, linux: bool, root: str, now: u32) -> Disk {
+    let d = Disk { root: root.clone(), host: host.clone(), linux, nodes: [Node { dir: true }], names: std.bytes.Bytes.new(), now }
+    d.nodes[0].role = if linux && linux_system(root) { INSTALLED } else if root.contains("/.") || root.contains("/Library") { SYSTEM } else { PROJECT }
     d
 }
 
+/// The same place on the same machine, before anything was read.
+fn Disk.unread(d: Disk) -> Disk { Disk.on(d.host, d.linux, d.root, d.now) }
+
+fn Disk.is_remote(d: Disk) -> bool { d.host != "" }
+
 /// Adds one batch to the tree and to every total above it.
 pub fn Disk.merge(mut d: Disk, move b: Batch) {
+    if b.lost != "" { d.lost = b.lost.clone() }
     d.late.push(move b)
     // A folder can arrive before its parent. It then waits for a later batch.
     let left = d.late.len()
@@ -124,7 +138,7 @@ priv fn Disk.judge(mut d: Disk, node: u32) {
     let p = d.nodes[i].parent
     // Some systems keep the home folders in /var/home.
     let homes = d.nodes[p.to_u64()].role == INSTALLED && d.name(node) == "home" && d.path(node) == "/var/home"
-    if !homes && (d.nodes[p.to_u64()].role == INSTALLED || p == 0 && d.root == "/" && linux_system("/${d.name(node)}")) { d.nodes[i].role = INSTALLED; return }
+    if !homes && (d.nodes[p.to_u64()].role == INSTALLED || p == 0 && d.linux && d.root == "/" && linux_system("/${d.name(node)}")) { d.nodes[i].role = INSTALLED; return }
     // A real checkout may itself be named target, .next, or node_modules.
     if (d.nodes[i].marks & GIT) != 0 { d.nodes[i].role = PROJECT; return }
     let project = homes || d.nodes[p.to_u64()].role == PROJECT

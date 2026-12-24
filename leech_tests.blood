@@ -103,7 +103,7 @@ priv fn put(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write(path, Vec.filled<u8>(FILE, 7))?
 }
 
-priv fn read_disk(root: str) -> Disk needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, Folder, std.sys.Clock } {
+priv fn read_disk(root: str) -> Disk needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Process, Folder, std.sys.Clock } {
     let d = Disk.new(root, seconds_now())
     d.nodes[0].role = PROJECT // The test folder is in a hidden folder, which normally holds no projects.
     d.read()
@@ -717,6 +717,8 @@ test "programs of a Linux system are not project output" {
     d.merge(named(7, [], 0))
     assert d.nodes[7].role != BLOAT
     assert Disk.new("/usr/lib", 0).nodes[0].role == INSTALLED
+    // The machine that has the files decides, not the one that shows them.
+    assert Disk.on("dev-1", false, "/usr/lib", 0).nodes[0].role == PROJECT
     // Nor do a tagged cache or a linked worktree there.
     let layer = Disk.new("/var", 0)
     layer.merge(named(0, [("cache", 1), ("tree", 2)], 0))
@@ -907,4 +909,132 @@ not json
 test "sizes on the command line" {
     assert parse_size("50M") == Option.Some(50_000_000) && parse_size("1.5 GB") == Option.Some(1_500_000_000) && parse_size("800") == Option.Some(800)
     for text in ["", "G", "-1", "5X", "nan"] { assert parse_size(text) is .None }
+}
+
+test "a word with a colon names another machine" {
+    assert remote_of("me@dev-1:~/work") == Option.Some(("me@dev-1", "~/work"))
+    assert remote_of("dev-1:") == Option.Some(("dev-1", "/"))
+    for word in ["C:/Users", "./a:b", "/x/a:b", "-oProxyCommand=x:/", "work"] { assert remote_of(word) is .None }
+}
+
+priv fn sent(b: Batch) -> Vec<u8> {
+    let counted = std.Set.new<(u64, u64)>()
+    b.packed(mut counted)
+}
+
+test "a scan from another machine makes the same tree" {
+    let local = Disk.new("/x", 0)
+    let far = Disk.new("/x", 0)
+    let a = Arrived {}
+    // The folder `app` arrives before its parent, and `lib` in one batch with it.
+    let app = named(1, [("a.iso", 300)], PACKAGE)
+    app.kids[0].dir = false
+    app.links = [Link { dev: 3, shared: 9, id: 300, bytes: 5_000_000 }, Link { dev: 3, shared: 9, id: 1, bytes: 5_000_000 }]
+    app.listed[0].links_end = 2
+    app.listed[0].denied = true
+    let root = named(0, [("app", 1), ("lib", 2)], GIT)
+    root.listed[0].loose = 11
+    root.links = [Link { dev: 3, shared: 7, id: 2, bytes: 400 }]
+    root.listed.push(Listed { id: 2, loose: 30, files: 2, newest: 5, marks: CACHE_TAG, kids_at: 2, kids_end: 2, links_at: 0, links_end: 1 })
+    let batches = [app, root]
+    for b in move batches {
+        let .Some(got) = a.take(sent(b).view_of()) else { assert false; return }
+        far.merge(move got)
+        local.merge(move b)
+    }
+    assert far.bytes(0) == 5_000_441 && far.path(300) == "/x/app/a.iso" && !far.is_dir(300) && far.denied == 1
+    assert far.nodes.len() == local.nodes.len() && far.files == local.files
+    for i in 0..far.nodes.len() { let (f, l) = (far.nodes[i], local.nodes[i]); assert f.bytes == l.bytes && f.marks == l.marks && f.role == l.role && f.newest == l.newest }
+}
+
+/// What a machine sends for these batches, and then `tail`.
+priv fn stream(batches: Vec<Batch>, tail: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(greeting())
+    for b in batches {
+        let packed = sent(b)
+        out.push_u32_le(packed.len().to_u32())
+        out.push_bytes(packed.view_of())
+    }
+    out.push_bytes(tail)
+    out
+}
+
+/// The steps that a stream leads to, one letter each, when it arrives `size` bytes at a time.
+priv fn steps(data: [u8], size: u64) -> str {
+    let a = Arrived {}
+    let at: u64 = 0
+    let have = std.num.min(size, data.len)
+    let out = ""
+    loop {
+        match a.next(data[0..have], mut at) {
+            .More => { if have == data.len { out.push("+"); return out }; have = std.num.min(have + size, data.len) }
+            .Found(_) => out.push("f")
+            .End => { out.push("."); return out }
+            .Bad => { out.push("!"); return out }
+        }
+        continue()
+    }
+}
+
+test "a scan from another machine is complete only when every folder arrived" {
+    let all = stream([named(0, [("app", 1)], 0), named(1, [], 0)], [0, 0, 0, 0])
+    for size in [1u64, 7, 1000] { assert steps(all.view_of(), size) == "ff." }
+    // The connection ends early.
+    assert steps(stream([named(0, [("app", 1)], 0)], [9, 0]).view_of(), 1000) == "f+"
+    // It says that it is complete and is not.
+    assert steps(stream([named(0, [("app", 1)], 0)], [0, 0, 0, 0]).view_of(), 1000) == "f!"
+    assert steps(stream([], [0, 0, 0, 0]).view_of(), 1000) == "!"
+    // As many folders are listed as named, but not the same ones.
+    let mixed = named(0, [("app", 1), ("a.iso", 2)], 0)
+    mixed.kids[1].dir = false
+    assert steps(stream([mixed, named(2, [], 0)], [0, 0, 0, 0]).view_of(), 1000) == "f!"
+    assert steps(stream([named(0, [("app", 1)], 0), named(2, [], 0)], [0, 0, 0, 0]).view_of(), 1000) == "ff!"
+    // A login script.
+    assert steps(std.bytes.of_str("Welcome to dev-1, the server\n").view_of(), 1000) == "!"
+}
+
+test "a batch that does not fit the tree is refused" {
+    let good = sent(named(0, [("app", 1)], 0))
+    let short = good.clone()
+    let _ = short.pop()?
+    let longer = good.clone()
+    longer.push(0)
+    let huge = named(0, [], 0)
+    huge.listed[0].loose = MOST_BYTES + 1
+    // A folder in itself, a name that is taken, and a number that no scan has reached.
+    for raw in [short, longer, sent(huge), sent(named(1, [("app", 1)], 0)), sent(named(0, [("a", 1), ("b", 1)], 0)), sent(named(0, [("a", 1 << 30)], 0))] {
+        let a = Arrived {}
+        assert a.take(raw.view_of()) is .None
+    }
+    let a = Arrived {}
+    assert a.take(good.view_of()) is .Some(_)
+    assert a.take(good.view_of()) is .None // The same folder again.
+    // A few small batches cannot ask for much memory by going up in large steps.
+    let far = AHEAD.to_u32()
+    assert a.take(sent(named(1, [("b", far)], 0)).view_of()) is .Some(_)
+    assert a.take(sent(named(far, [("c", 2 * far)], 0)).view_of()) is .None
+}
+
+test "nothing on another machine can be moved or opened" {
+    let a = project_folders()
+    a.disk.host = "dev-1"
+    a.act(.ToggleFolder(2))
+    a.act(.Pick(2))
+    a.act(.Drain)
+    a.act(.Drain)
+    a.act(.Reveal)
+    assert !a.armed && a.jobs.is_empty() && a.bulk.nodes.is_empty()
+    a.disk.items.push(Item { node: 1, kind: .Tree })
+    a.disk.sort()
+    a.act(.Trees(true))
+    a.act(.Pick(1))
+    assert a.item() is .Some(it) && it.kind == .Tree
+    a.act(.CheckTree(true))
+    assert !a.busy && a.jobs.is_empty()
+    // Another scan reads the same machine, and forgets why the last one ended.
+    a.disk.merge(Batch { lost: "The connection ended", ..Batch.new() })
+    assert a.disk.lost != ""
+    a.act(.Rescan)
+    assert a.disk.host == "dev-1" && a.disk.lost == ""
 }
