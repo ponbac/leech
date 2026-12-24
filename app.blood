@@ -434,11 +434,9 @@ pub fn App.act(mut a: App, msg: Msg) {
         .ReviewList => { a.review = !a.review }
         .AsList => { a.lists[a.filters.shelf.ix()] = true; a.hover = .None; a.mouse = .None }
         .ThreeD(on) => {
-            // Behind a list, the 3D map does not follow the filters.
             let hidden = a.listed()
             a.lists[a.filters.shelf.ix()] = false
-            if hidden { a.refresh_flow() }
-            if !a.flow.enabled || on == a.flow.open && !a.flow.replay { return }
+            if !a.flow.enabled || !hidden && on == a.flow.open && !a.flow.replay { return }
             a.flow.open = on
             a.flow.overview = false
             a.flow.replay = false
@@ -446,7 +444,9 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.armed = false
             a.hover = .None
             a.mouse = .None
-            if a.flow.open { a.refresh_flow() }
+            // Behind a list, the 3D map neither follows the filters nor folds.
+            if hidden && !on { a.flow.spread = 0.0; a.flow.layers.clear() }
+            if on { a.refresh_flow() }
         }
         .Replay => {
             a.armed = false
@@ -586,7 +586,7 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.hover = .None
             a.mouse = .None
             a.flow.drag = .None
-            a.flow.overview = a.flow.open || a.flow.replay
+            a.flow.overview = !a.listed() && (a.flow.open || a.flow.replay)
             a.flow.pinned = NONE
             a.go(node)
         }
@@ -628,7 +628,7 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.note = ""
             for c in mut a.cells { if c.node == node { c.splash(0.0, 150.0) } }
         }
-        .Locate => { if a.picked is .Some(node) { a.lists[a.filters.shelf.ix()] = false; a.refresh_flow(); a.go(a.disk.parent(node)) } }
+        .Locate => { if a.picked is .Some(node) { a.lists[a.filters.shelf.ix()] = false; a.go(a.disk.parent(node)) } }
         .Drain => {
             let .Some(it) = a.item() else { return }
             if a.busy || a.reading || !a.disk.can_trash(it.node) { return }

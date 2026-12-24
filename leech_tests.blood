@@ -1244,6 +1244,23 @@ test "what is safe can come first, and a view stays with its tab" {
     assert a.flow.layers.is_empty()
     a.act(.ThreeD(true))
     assert a.deep() && !a.flow.layers.is_empty()
+    let _ = a.step_flow(1.0)
+    // A folder opened in the list does not cut the 3D map down to one level.
+    a.act(.AsList)
+    a.act(.Go(4))
+    a.act(.Go(0))
+    a.act(.ThreeD(true))
+    assert a.deep() && !a.flow.overview
+    a.act(.Show(.Cleanup))
+    a.act(.Go(4))
+    a.act(.Show(.Threads))
+    assert a.deep() && !a.flow.overview
+    a.act(.Go(0))
+    assert a.flow.overview
+    // From the list, the flat map comes at once.
+    a.act(.AsList)
+    a.act(.ThreeD(false))
+    assert !a.listed() && a.flow.spread == 0.0 && a.flow.layers.is_empty()
     a.act(.Show(.Worktrees))
     a.act(.Pick(5))
     a.act(.Locate)
